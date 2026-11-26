@@ -241,6 +241,10 @@ namespace ZWave.BasicApplication.Operations
             {
                 requestCsa = _isClientSideAuthRequested ? (byte)1 : (byte)0
             };
+            if (_securityManagerInfo.JoinWithNlsSupport)
+            {
+                ApplyJoiningKexNlsSupport(cmd);
+            }
             byte keysToRequest = (byte)(NetworkKeyS2Flags.S2Class0 |
                 NetworkKeyS2Flags.S2Class1 |
                 NetworkKeyS2Flags.S2Class2 |
@@ -553,6 +557,13 @@ namespace ZWave.BasicApplication.Operations
             {
                 ou.SetNextActionItems(_KexFailCancel);
             }
+        }
+
+        internal static void ApplyJoiningKexNlsSupport(COMMAND_CLASS_SECURITY_2.KEX_REPORT cmd)
+        {
+            byte properties1 = cmd.properties1;
+            properties1 |= 0x08;
+            cmd.properties1 = properties1;
         }
 
         private bool ValidateKexReportEcho(byte[] echoCmd)

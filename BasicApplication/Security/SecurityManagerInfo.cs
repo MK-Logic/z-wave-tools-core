@@ -1088,6 +1088,8 @@ namespace ZWave.BasicApplication.Security
 
         public bool TestEnableClientSideAuthS2 { get; set; }
 
+        public bool JoinWithNlsSupport { get; set; }
+
         public int NumOfTestSpanUsage { get; set; }
 
         private byte[] _testSpanS2;

@@ -52,6 +52,7 @@
     <Compile Include="Security\InclusionS0Tests.cs" />
     <Compile Include="Security\InclusionControllerTests.cs" />
     <Compile Include="Security\InclusionS2Tests.cs" />
+    <Compile Include="Security\KexReportNlsSupportTests.cs" />
     <Compile Include="Security\SecurityS2CryptoProviderTests.cs" />
     <Compile Include="Security\SecurityTestSettingsServiceTests.cs" />
     <Compile Include="TestBase.cs" />
