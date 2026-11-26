@@ -350,6 +350,25 @@ namespace ZWave.BasicApplication
                                                     else
                                                         additionalAction = sendNlsReportOp;
                                                 }
+                                                else if (IsOwnNode(destNode) && !isMulticastFrame && !isBroadcastFrame &&
+                                                    data != null && data.Length >= 2 &&
+                                                    data[0] == COMMAND_CLASS_SECURITY_2_V2.ID &&
+                                                    data[1] == COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_GET.ID)
+                                                {
+                                                    QueueNlsStateReport(srcNode, ref additionalAction);
+                                                }
+                                                else if (IsOwnNode(destNode) && !isMulticastFrame && !isBroadcastFrame &&
+                                                    data != null && data.Length >= 3 &&
+                                                    data[0] == COMMAND_CLASS_SECURITY_2_V2.ID &&
+                                                    data[1] == COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_SET.ID)
+                                                {
+                                                    var nlsSet = (COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_SET)data;
+                                                    if (nlsSet.nlsState == 1)
+                                                    {
+                                                        SecurityManagerInfo.Network.SetNlsState(SecurityManagerInfo.Network.NodeTag, true);
+                                                        QueueEnableNodeNls(SecurityManagerInfo.Network.NodeTag, ref additionalAction);
+                                                    }
+                                                }
                                                 bool hasMpanExtension = false;
                                                 if (extensions != null && extensions.EncryptedExtensionsList != null && extensions.EncryptedExtensionsList.Count > 0)
                                                 {
@@ -488,6 +507,41 @@ namespace ZWave.BasicApplication
                     }
                 }
             }
+        }
+
+        private bool IsOwnNode(NodeTag node)
+        {
+            var self = SecurityManagerInfo.Network.NodeTag;
+            return self.Id != 0 && node.Id == self.Id;
+        }
+
+        private void QueueNlsStateReport(NodeTag destination, ref ActionBase additionalAction)
+        {
+            var report = new COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_REPORT();
+            report.properties1 = new COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_REPORT.Tproperties1
+            {
+                capability = 1,
+                nlsState = (byte)(SecurityManagerInfo.Network.GetNlsState(SecurityManagerInfo.Network.NodeTag) ? 1 : 0)
+            };
+            var send = new SendDataOperation(_network, destination, (byte[])report, SecurityManagerInfo.TxOptions);
+            send.SubstituteSettings.SetFlag(SubstituteFlags.UseSecurity);
+            if (additionalAction != null)
+                additionalAction = new ActionSerialGroup(send, additionalAction);
+            else
+                additionalAction = send;
+        }
+
+        private void QueueEnableNodeNls(NodeTag node, ref ActionBase additionalAction)
+        {
+            if (!IsEnableNodeNlsSerialApiSupported())
+            {
+                return;
+            }
+            var enableNlsOp = new EnableNodeNlsOperation(_network, node);
+            if (additionalAction != null)
+                additionalAction = new ActionSerialGroup(enableNlsOp, additionalAction);
+            else
+                additionalAction = enableNlsOp;
         }
 
         private bool IsEnableNodeNlsSerialApiSupported()
