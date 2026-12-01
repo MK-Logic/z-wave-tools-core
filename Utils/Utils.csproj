@@ -82,6 +82,12 @@
     <Compile Include="JLink\JLinkBoardLocatorUnix.cs" />
     <Compile Include="JLink\JLinkBoardLocatorWindows.cs" />
     <Compile Include="JLink\JLinkUsbMatcher.cs" />
+    <Compile Include="JLink\SimplicityCommanderCli.cs" />
+    <Compile Include="ExternalToolRunner.cs" />
+    <Compile Include="IExternalToolRunner.cs" />
+    <Compile Include="UsbSerialPortLocator.cs" />
+    <Compile Include="UsbSerialPortLocatorUnix.cs" />
+    <Compile Include="UsbSerialPortLocatorWindows.cs" />
     <Compile Include="WinBased\SerialPortMontiorHelper.cs" />
     <Compile Include="WinBased\ComputerSystemHardwareHelper.cs" />
     <Compile Include="SizeLimitedTable.cs" />
@@ -104,6 +110,7 @@
     <Compile Include="IntRef.cs" />
     <Compile Include="Pair.cs" />
     <Compile Include="Tools.cs" />
+    <Compile Include="ToolsCoreVersionInfo.cs" />
     <Compile Include="StringStorage.cs" />
     <Compile Include="ExpressionVisitor.cs" />
     <Compile Include="UI\Logging\LogPacket.cs" />

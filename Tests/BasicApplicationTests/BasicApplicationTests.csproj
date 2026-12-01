@@ -41,11 +41,14 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="ApiAchOperationTests.cs" />
     <Compile Include="Crc16Encap\SendDataCrc16EncapTests.cs" />
+    <Compile Include="Devices\EndDeviceSecurityKeysTests.cs" />
     <Compile Include="Devices\NetworkViewPointTests.cs" />
     <Compile Include="FakeAction.cs" />
     <Compile Include="FrameLogRecord.cs" />
     <Compile Include="FramesLoggerProvider.cs" />
+    <Compile Include="MultiChannel\MultiChannelManagerTests.cs" />
     <Compile Include="RequestNodeInfo\NodeInfoTests.cs" />
     <Compile Include="Security\EmulatedTests.cs" />
     <Compile Include="Security\ExtensionsTests.cs" />

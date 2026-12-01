@@ -1,5 +1,6 @@
-/// SPDX-License-Identifier: BSD-3-Clause
-/// SPDX-FileCopyrightText: Silicon Laboratories Inc. https://www.silabs.com
+// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-FileCopyrightText: Silicon Laboratories Inc. <https://www.silabs.com>
+// SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
 using NUnit.Framework;
 using ZWave.Enums;
 using ZWave.Devices;
@@ -278,6 +279,229 @@ namespace BasicApplicationTests.Devices
                     Assert.IsFalse(network.HasSecurityScheme(node, SecuritySchemeSet.ALL));
                 }
             }
+        }
+
+        // Two Command Classes the NetworkViewPoint treats as supported non-securely (Z-Wave Plus Info, Security 2) and two it
+        // treats as supported securely (Version, Association), so the NIF derivation has something to keep and something to drop.
+        private static readonly byte[] CONFIGURED_COMMAND_CLASSES =
+        {
+            ZWave.CommandClasses.COMMAND_CLASS_ZWAVEPLUS_INFO_V2.ID,
+            ZWave.CommandClasses.COMMAND_CLASS_SECURITY_2.ID,
+            ZWave.CommandClasses.COMMAND_CLASS_VERSION.ID,
+            ZWave.CommandClasses.COMMAND_CLASS_ASSOCIATION.ID
+        };
+
+        private static readonly byte[] NON_SECURE_COMMAND_CLASSES =
+        {
+            ZWave.CommandClasses.COMMAND_CLASS_ZWAVEPLUS_INFO_V2.ID,
+            ZWave.CommandClasses.COMMAND_CLASS_SECURITY_2.ID
+        };
+
+        private static readonly byte[] SECURE_COMMAND_CLASSES =
+        {
+            ZWave.CommandClasses.COMMAND_CLASS_VERSION.ID,
+            ZWave.CommandClasses.COMMAND_CLASS_ASSOCIATION.ID
+        };
+
+        private static NetworkViewPoint CreateIncludedNetwork()
+        {
+            var network = new NetworkViewPoint(null);
+            network.NodeTag = new NodeTag(1);
+            network.SetCommandClasses(CONFIGURED_COMMAND_CLASSES);
+            return network;
+        }
+
+        [Test]
+        public void NifCommandClasses_NotIncluded_AdvertisesAllUnlessAccessEndDevice()
+        {
+            var network = CreateIncludedNetwork();
+
+            network.SetNifInclusionState(InclusionStates.NotIncluded, isAccessEndDevice: false);
+            Assert.AreEqual(CONFIGURED_COMMAND_CLASSES, network.GetNifCommandClasses());
+
+            // An Access Control end device leaves its securely supported Command Classes out before its inclusion as well,
+            // like the End Device Serial API, which uses one list when excluded and when included without keys.
+            network.SetNifInclusionState(InclusionStates.NotIncluded, isAccessEndDevice: true);
+            Assert.AreEqual(NON_SECURE_COMMAND_CLASSES, network.GetNifCommandClasses());
+        }
+
+        [Test]
+        public void NifCommandClasses_IncludedSecurely_AdvertisesNonSecureOnly()
+        {
+            var network = CreateIncludedNetwork();
+
+            network.SetNifInclusionState(InclusionStates.IncludedSecurely, isAccessEndDevice: false);
+            Assert.AreEqual(NON_SECURE_COMMAND_CLASSES, network.GetNifCommandClasses());
+
+            network.SetNifInclusionState(InclusionStates.IncludedSecurely, isAccessEndDevice: true);
+            Assert.AreEqual(NON_SECURE_COMMAND_CLASSES, network.GetNifCommandClasses());
+        }
+
+        [Test]
+        public void NifCommandClasses_IncludedNonSecurely_AdvertisesAllUnlessAccessEndDevice()
+        {
+            var network = CreateIncludedNetwork();
+
+            network.SetNifInclusionState(InclusionStates.IncludedNonSecurely, isAccessEndDevice: false);
+            Assert.AreEqual(CONFIGURED_COMMAND_CLASSES, network.GetNifCommandClasses());
+
+            network.SetNifInclusionState(InclusionStates.IncludedNonSecurely, isAccessEndDevice: true);
+            Assert.AreEqual(NON_SECURE_COMMAND_CLASSES, network.GetNifCommandClasses());
+        }
+
+        [Test]
+        public void NifCommandClasses_ForAGivenState_IgnoreTheCurrentState()
+        {
+            // The End Device Serial API keeps the list for the time without keys next to the lists for the time with keys, so
+            // the list of a state is available while the own state is another one.
+            var network = CreateIncludedNetwork();
+
+            network.SetNifInclusionState(InclusionStates.IncludedSecurely, isAccessEndDevice: false);
+            Assert.AreEqual(CONFIGURED_COMMAND_CLASSES, network.GetNifCommandClasses(InclusionStates.IncludedNonSecurely));
+            Assert.AreEqual(CONFIGURED_COMMAND_CLASSES, network.GetNifCommandClasses(InclusionStates.NotIncluded));
+            Assert.AreEqual(NON_SECURE_COMMAND_CLASSES, network.GetNifCommandClasses());
+
+            network.SetNifInclusionState(InclusionStates.IncludedNonSecurely, isAccessEndDevice: true);
+            Assert.AreEqual(NON_SECURE_COMMAND_CLASSES, network.GetNifCommandClasses(InclusionStates.NotIncluded));
+            Assert.AreEqual(NON_SECURE_COMMAND_CLASSES, network.GetNifCommandClasses(InclusionStates.IncludedSecurely));
+            Assert.AreEqual(NON_SECURE_COMMAND_CLASSES, network.GetNifCommandClasses());
+        }
+
+        [Test]
+        public void NifCommandClasses_DefaultState_IsNotIncluded()
+        {
+            var network = CreateIncludedNetwork();
+
+            Assert.AreEqual(InclusionStates.NotIncluded, network.NifInclusionState);
+            Assert.AreEqual(CONFIGURED_COMMAND_CLASSES, network.GetNifCommandClasses());
+        }
+
+        [Test]
+        public void SetNifInclusionStateByKeys_FollowsNodeIdAndKeys()
+        {
+            var network = new NetworkViewPoint(null);
+
+            // No NodeId: not included.
+            network.SetNifInclusionStateByKeys(isAccessEndDevice: false);
+            Assert.AreEqual(InclusionStates.NotIncluded, network.NifInclusionState);
+
+            // The NodeId setter grants the own node the enabled schemes, like a Primary Controller holding its network keys.
+            network.NodeTag = new NodeTag(1);
+            network.SetCommandClasses(CONFIGURED_COMMAND_CLASSES);
+            network.SetNifInclusionStateByKeys(isAccessEndDevice: false);
+            Assert.AreEqual(InclusionStates.IncludedSecurely, network.NifInclusionState);
+            Assert.AreEqual(NON_SECURE_COMMAND_CLASSES, network.GetNifCommandClasses());
+
+            // A failed bootstrapping drops the keys.
+            network.ResetSecuritySchemes();
+            network.SetNifInclusionStateByKeys(isAccessEndDevice: false);
+            Assert.AreEqual(InclusionStates.IncludedNonSecurely, network.NifInclusionState);
+            Assert.AreEqual(CONFIGURED_COMMAND_CLASSES, network.GetNifCommandClasses());
+
+            network.SetNifInclusionStateByKeys(isAccessEndDevice: true);
+            Assert.AreEqual(NON_SECURE_COMMAND_CLASSES, network.GetNifCommandClasses());
+        }
+
+        [Test]
+        public void NonSecureCommandClasses_AreConfiguredWithoutSecure()
+        {
+            var network = CreateIncludedNetwork();
+
+            Assert.AreEqual(NON_SECURE_COMMAND_CLASSES, network.GetNonSecureCommandClasses());
+            Assert.AreEqual(SECURE_COMMAND_CLASSES, network.GetSecureCommandClasses());
+        }
+
+        [Test]
+        public void SupportedSecureCommandClasses_AccessEndDevice_NoneBelowAccessOrS0()
+        {
+            // The NodeId setter grants the own node the enabled schemes, so its highest Security Class is S2 Access Control.
+            var network = CreateIncludedNetwork();
+            network.SetNifInclusionStateByKeys(isAccessEndDevice: true);
+            Assert.IsTrue(network.SupportsSecureCommandClasses());
+            Assert.AreEqual(SECURE_COMMAND_CLASSES, network.GetSupportedSecureCommandClasses());
+
+            // Granted S2 Authenticated as the highest class, an Access Control end device supports them not at all
+            // [DT:00.21.000C.1]; any other node supports them.
+            network.SetSecuritySchemes(new[] { SecuritySchemes.S2_AUTHENTICATED, SecuritySchemes.S2_UNAUTHENTICATED, SecuritySchemes.S0 });
+            network.SetNifInclusionStateByKeys(isAccessEndDevice: true);
+            Assert.IsFalse(network.SupportsSecureCommandClasses());
+            Assert.AreEqual(new byte[0], network.GetSupportedSecureCommandClasses());
+            Assert.AreEqual(SECURE_COMMAND_CLASSES, network.GetSecureCommandClasses());
+            network.SetNifInclusionStateByKeys(isAccessEndDevice: false);
+            Assert.IsTrue(network.SupportsSecureCommandClasses());
+            Assert.AreEqual(SECURE_COMMAND_CLASSES, network.GetSupportedSecureCommandClasses());
+
+            // S0 as the highest class keeps them.
+            network.SetSecuritySchemes(new[] { SecuritySchemes.S0 });
+            network.SetNifInclusionStateByKeys(isAccessEndDevice: true);
+            Assert.IsTrue(network.SupportsSecureCommandClasses());
+
+            // Without a key an Access Control end device supports them not at all either [DT:00.21.000D.1].
+            network.ResetSecuritySchemes();
+            network.SetNifInclusionStateByKeys(isAccessEndDevice: true);
+            Assert.IsFalse(network.SupportsSecureCommandClasses());
+            network.SetNifInclusionStateByKeys(isAccessEndDevice: false);
+            Assert.IsTrue(network.SupportsSecureCommandClasses());
+        }
+
+        [Test]
+        public void AlwaysNifCommandClasses_AreNeverSecureAndStayInTheNif()
+        {
+            // Time is in the NIF in every state and never in the S0/S2 Commands Supported Report, also when the application
+            // declares it securely supported together with Version.
+            var network = new NetworkViewPoint(null);
+            network.NodeTag = new NodeTag(1);
+            network.SetCommandClasses(new byte[]
+            {
+                ZWave.CommandClasses.COMMAND_CLASS_ZWAVEPLUS_INFO.ID,
+                ZWave.CommandClasses.COMMAND_CLASS_VERSION.ID,
+                ZWave.CommandClasses.COMMAND_CLASS_TIME.ID
+            });
+            network.SetSecureCommandClasses(new byte[]
+            {
+                ZWave.CommandClasses.COMMAND_CLASS_VERSION.ID,
+                ZWave.CommandClasses.COMMAND_CLASS_TIME.ID
+            });
+            network.SetNifInclusionState(InclusionStates.IncludedSecurely, isAccessEndDevice: true);
+
+            byte[] nifCommandClasses = new byte[]
+            {
+                ZWave.CommandClasses.COMMAND_CLASS_ZWAVEPLUS_INFO.ID,
+                ZWave.CommandClasses.COMMAND_CLASS_TIME.ID
+            };
+            Assert.AreEqual(nifCommandClasses, network.GetNifCommandClasses());
+            Assert.AreEqual(nifCommandClasses, network.GetNonSecureCommandClasses());
+            Assert.AreEqual(new byte[] { ZWave.CommandClasses.COMMAND_CLASS_VERSION.ID }, network.GetSecureCommandClasses());
+            Assert.IsTrue(network.HasNifCommandClass(ZWave.CommandClasses.COMMAND_CLASS_TIME.ID));
+            Assert.IsFalse(network.HasSecureCommandClass(ZWave.CommandClasses.COMMAND_CLASS_TIME.ID));
+            Assert.IsFalse(network.HasNifCommandClass(ZWave.CommandClasses.COMMAND_CLASS_VERSION.ID));
+        }
+
+        [Test]
+        public void SecureCommandClassesOfOwnNode_FollowTheListTheApplicationSets()
+        {
+            var network = CreateIncludedNetwork();
+            network.SetNifInclusionState(InclusionStates.IncludedSecurely, isAccessEndDevice: false);
+
+            // The application declares only Association secure, so Version moves into the NIF.
+            network.SetSecureCommandClasses(new byte[] { ZWave.CommandClasses.COMMAND_CLASS_ASSOCIATION.ID });
+            Assert.AreEqual(new byte[] { ZWave.CommandClasses.COMMAND_CLASS_ASSOCIATION.ID }, network.GetSecureCommandClasses());
+            Assert.IsTrue(network.HasSecureCommandClass(ZWave.CommandClasses.COMMAND_CLASS_ASSOCIATION.ID));
+            Assert.IsFalse(network.HasSecureCommandClass(ZWave.CommandClasses.COMMAND_CLASS_VERSION.ID));
+            Assert.AreEqual(
+                new byte[]
+                {
+                    ZWave.CommandClasses.COMMAND_CLASS_ZWAVEPLUS_INFO_V2.ID,
+                    ZWave.CommandClasses.COMMAND_CLASS_SECURITY_2.ID,
+                    ZWave.CommandClasses.COMMAND_CLASS_VERSION.ID
+                },
+                network.GetNifCommandClasses());
+
+            // The list set for the own node by NodeTag is the report of an other node and does not apply to the own node.
+            network.SetSecureCommandClasses(null);
+            network.SetSecureCommandClasses(network.NodeTag, new byte[] { ZWave.CommandClasses.COMMAND_CLASS_ZWAVEPLUS_INFO_V2.ID });
+            Assert.AreEqual(SECURE_COMMAND_CLASSES, network.GetSecureCommandClasses());
+            Assert.AreEqual(NON_SECURE_COMMAND_CLASSES, network.GetNifCommandClasses());
         }
     }
 }

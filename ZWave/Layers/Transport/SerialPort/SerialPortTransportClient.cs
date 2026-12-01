@@ -1,5 +1,5 @@
-/// SPDX-License-Identifier: BSD-3-Clause
-/// SPDX-FileCopyrightText: Silicon Laboratories Inc. https://www.silabs.com
+// SPDX-License-Identifier: BSD-3-Clause
+// SPDX-FileCopyrightText: Silicon Laboratories Inc. <https://www.silabs.com>
 using System;
 using System.Threading;
 using System.Threading.Tasks;
@@ -112,11 +112,9 @@ namespace ZWave.Layers.Transport
             InnerDisconnect();
         }
 
-#if NETCOREAPP
         public static string[] GetPortNames(string vid = null, string pid = null)
         {
             return Transport.SerialPortProvider.GetPortNames(vid, pid);
         }
-#endif
     }
 }
