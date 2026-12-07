@@ -34,6 +34,21 @@ namespace BasicApplicationTests.Security
         }
 
         [Test]
+        public void KexReportAdvertisesNlsSupport_ReadsBit3_IgnoresNlsAlpha()
+        {
+            var withSupport = new COMMAND_CLASS_SECURITY_2.KEX_REPORT();
+            withSupport.properties1 = (byte)0x0A;
+
+            Assert.IsTrue(AddNodeS2Operation.KexReportAdvertisesNlsSupport(withSupport));
+
+            var alphaOnly = new COMMAND_CLASS_SECURITY_2.KEX_REPORT();
+            alphaOnly.properties1 = (byte)0x04;
+
+            Assert.IsFalse(AddNodeS2Operation.KexReportAdvertisesNlsSupport(alphaOnly));
+            Assert.IsFalse(AddNodeS2Operation.KexReportAdvertisesNlsSupport(null));
+        }
+
+        [Test]
         public void KexReportWithoutNlsSupport_KeepsBit3Clear()
         {
             var cmd = new COMMAND_CLASS_SECURITY_2.KEX_REPORT();

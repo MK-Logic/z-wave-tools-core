@@ -32,6 +32,7 @@ namespace ZWave.BasicApplication.Operations
         COMMAND_CLASS_SECURITY_2.KEX_REPORT KEX_REPORT = null;
 
         private bool _isClientSideAuthRequested = false;
+        private bool _joiningNlsSupport = false;
         private bool _isClientSideAuthGranted = false;
         private bool _isSkipDskCallback = false;
         private bool _isWaitingForKexSetEcho = false;
@@ -48,6 +49,7 @@ namespace ZWave.BasicApplication.Operations
         ExpectDataOperation _OnTransferEnd; // Receive and load real key.
         SendDataOperation _KexFail;
         SendDataOperation _KexFailCancel;
+        SendDataOperation _NlsStateSet;
         ResponseDataOperation _KexFailReceived;
         ResponseDataOperation _SecurityMessageReceived;
         DateTime _KexSetEchoWaitStartedAt = DateTime.MinValue;
@@ -69,6 +71,7 @@ namespace ZWave.BasicApplication.Operations
             ActionUnits.Add(new ActionCompletedUnit(_KexFailReceived, OnKexFailReceived));
             ActionUnits.Add(new ActionCompletedUnit(_SecurityMessageReceived, OnSecurityMessageReceived));
             ActionUnits.Add(new ActionCompletedUnit(_KexFailCancel, OnKexFail));
+            ActionUnits.Add(new ActionCompletedUnit(_NlsStateSet, OnNlsStateSet));
             StopActionUnit = new StopActionUnit(_KexFailCancel);
         }
 
@@ -140,6 +143,10 @@ namespace ZWave.BasicApplication.Operations
             _KexFailCancel.Name = "SendData KEX_FAIL_CANCEL";
             _KexFailCancel.SubstituteSettings.SetFlag(SubstituteFlags.DenySecurity);
             _KexFailCancel.Data = new COMMAND_CLASS_SECURITY_2.KEX_FAIL() { kexFailType = 0x06 };
+
+            _NlsStateSet = new SendDataOperation(_network, NodeTag.Empty, null, _securityManagerInfo.TxOptions);
+            _NlsStateSet.Name = "SendData NLS_STATE_SET";
+            _NlsStateSet.SubstituteSettings.SetFlag(SubstituteFlags.UseSecurity);
         }
 
         protected void SetStateCompletedSecurityFailed(IActionUnit ou)
@@ -161,6 +168,15 @@ namespace ZWave.BasicApplication.Operations
                 _securityManagerInfo.Network.SetSecuritySchemes(SpecificResult.Id, _transferedSchemes.ToArray());
                 _securityManagerInfo.Network.SetSecuritySchemesSpecified(SpecificResult.Node);
                 _securityManagerInfo.ActivateNetworkKeyS2ForNode(_peerNodeId, _securityManagerInfo.Network.GetCurrentOrSwitchToHighestSecurityScheme(SpecificResult.Node), _network.IsLongRangeEnabled(SpecificResult.Node));
+                if (_joiningNlsSupport)
+                {
+                    var cmd = new COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_SET();
+                    cmd.nlsState = 1;
+                    _NlsStateSet.DstNode = new NodeTag(SpecificResult.Id);
+                    _NlsStateSet.Data = cmd;
+                    ((ActionCompletedUnit)ou).SetNextActionItems(_NlsStateSet);
+                    return;
+                }
             }
             else
             {
@@ -168,6 +184,22 @@ namespace ZWave.BasicApplication.Operations
             }
             _securityManagerInfo.IsInclusion = false;
             SetStateCompleted(ou);
+        }
+
+        internal static bool KexReportAdvertisesNlsSupport(COMMAND_CLASS_SECURITY_2.KEX_REPORT cmd)
+        {
+            if (cmd == null)
+            {
+                return false;
+            }
+            byte properties1 = cmd.properties1;
+            return (properties1 & 0x08) != 0;
+        }
+
+        private void OnNlsStateSet(ActionCompletedUnit unit)
+        {
+            _securityManagerInfo.IsInclusion = false;
+            SetStateCompleted(unit);
         }
 
         protected void SetStateCompletedSecurityNone(IActionUnit ou)
@@ -219,6 +251,7 @@ namespace ZWave.BasicApplication.Operations
 
         private void OnAddNodeCompleted(StartActionUnit tu)
         {
+            _joiningNlsSupport = false;
             _securityManagerInfo.IsInclusion = true;
             if ((ParentAction as ActionSerialGroup) != null)
             {
@@ -318,6 +351,7 @@ namespace ZWave.BasicApplication.Operations
             if (_KEXGetKEXReport.Result)
             {
                 KEX_REPORT = _KEXGetKEXReport.SpecificResult.Command;
+                _joiningNlsSupport = KexReportAdvertisesNlsSupport(KEX_REPORT);
                 if (KEX_REPORT.properties1.echo == 0 && KEX_REPORT.supportedKexSchemes == 0x02 && KEX_REPORT.supportedEcdhProfiles == 0x01)
                 {
                     if (ValidateKexReportKeys())
