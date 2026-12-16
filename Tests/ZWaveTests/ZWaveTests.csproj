@@ -41,6 +41,8 @@
   <ItemGroup>
     <Compile Include="ApplicationClientTests.cs" />
     <Compile Include="ApplicationLayerTests.cs" />
+    <Compile Include="NlsContextTests.cs" />
+    <Compile Include="NlsNodeListCodecTests.cs" />
     <Compile Include="CommandClassesProperties\ByteSpecifiedStructTests.cs" />
     <Compile Include="CommandClassesProperties\MixedPropertiesTests.cs" />
     <Compile Include="CommandClassesProperties\SimplePropertiesTests.cs" />

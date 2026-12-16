@@ -14,6 +14,11 @@ namespace ZWave.Devices
     public class NetworkViewPoint
     {
         private NodeViewPointCollection Nodes { get; set; }
+
+        /// <summary>
+        /// Network Layer Security state of this node (Security 2 Command Class, version 2).
+        /// </summary>
+        public NlsContext Nls { get; } = new NlsContext();
         private readonly Action<string> _propertyChanged;
         public NetworkViewPoint(Action<string> propertyChanged, bool isZipGateway = false, bool preInitNodes = true)
             : this(preInitNodes)
@@ -117,6 +122,7 @@ namespace ZWave.Devices
                 {
                     ResetAndSelfRestore(_nodeTag, value);
                     _nodeTag = value;
+                    Nls.OwnNodeId = value.Id;
                     Nodes[_nodeTag].IsZipGateway = IsZipGateway;
                     SetEnabledSecuritySchemes();
                     Notify("Id");

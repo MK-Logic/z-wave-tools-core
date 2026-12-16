@@ -71,6 +71,8 @@
     <Compile Include="Devices\IController.cs" />
     <Compile Include="Devices\IDevice.cs" />
     <Compile Include="Devices\NetworkViewPoint.cs" />
+    <Compile Include="Devices\NlsContext.cs" />
+    <Compile Include="Devices\NlsNodeListCodec.cs" />
     <Compile Include="Devices\NodeTag.cs" />
     <Compile Include="Devices\NodeInfo.cs" />
     <Compile Include="Devices\NodeViewPoint.cs" />

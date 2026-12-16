@@ -517,6 +517,7 @@ namespace ZWave.BasicApplication.Devices
                             if (res)
                             {
                                 SessionClient.ResetSubstituteManagers();
+                                Network.Nls.OnNetworkReset(this is Controller);
                             }
                             completedCallback?.Invoke(action);
                         }
@@ -561,6 +562,7 @@ namespace ZWave.BasicApplication.Devices
                                 if (prevId != Id || !prevHomeId.SequenceEqual(HomeId))
                                 {
                                     SessionClient.ResetSubstituteManagers();
+                                    Network.Nls.OnNetworkReset(this is Controller);
                                 }
                             }
                             completedCallback?.Invoke(action);
@@ -706,6 +708,7 @@ namespace ZWave.BasicApplication.Devices
                 if (res)
                 {
                     SessionClient.ResetSubstituteManagers();
+                    Network.Nls.OnNetworkReset(this is Controller);
                 }
             }
             else if (actionItem is RequestNodeInfoOperation)
@@ -728,6 +731,7 @@ namespace ZWave.BasicApplication.Devices
                     if (prevId != Id)
                     {
                         SessionClient.ResetSubstituteManagers();
+                        Network.Nls.OnNetworkReset(this is Controller);
                     }
                 }
             }
