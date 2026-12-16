@@ -241,7 +241,8 @@ namespace ZWave.BasicApplication.Operations
             {
                 requestCsa = _isClientSideAuthRequested ? (byte)1 : (byte)0
             };
-            if (_securityManagerInfo.Network.Nls.AdvertiseNlsSupportInKex)
+            // Virtual nodes of a bridge controller do not advertise NLS. The own NLS state is reset by NlsContext.OnJoinedNetwork.
+            if (VirtualNode.Id == 0 && _securityManagerInfo.Network.Nls.AdvertiseNlsSupportInKex)
             {
                 ApplyJoiningKexNlsSupport(cmd);
             }

@@ -21,7 +21,8 @@ namespace ZWave.BasicApplication.Operations
 
         public SendDataOperation(NetworkViewPoint network, NodeTag node, byte[] data, TransmitOptions txOptions)
             : this(network, NodeTag.Empty, node, data, txOptions)
-        { }
+        {
+        }
 
         public SendDataOperation(NetworkViewPoint network, NodeTag srcNode, NodeTag dstNode, byte[] data, TransmitOptions txOptions)
             : base(CommandTypes.CmdZWaveSendData, CommandTypes.CmdZWaveSendDataAbort)
@@ -31,6 +32,13 @@ namespace ZWave.BasicApplication.Operations
             DstNode = dstNode;
             Data = data;
             TxOptions = txOptions;
+
+            ($"SEND:{Environment.NewLine}" +
+                $"Send Data (0x13){Environment.NewLine}" +
+                $"│ Source Node:      {srcNode.ToString()}{Environment.NewLine}" +
+                $"│ Destination Node: {dstNode.ToString()}{Environment.NewLine}" +
+                $"│ Data:             {data?.GetHex()}{Environment.NewLine}" +
+                $"└─")._DLOG();
         }
 
         private ApiMessage messageSendDataAbort;
@@ -52,7 +60,9 @@ namespace ZWave.BasicApplication.Operations
         protected override byte[] CreateInputParameters()
         {
             if (Data == null)
+            {
                 Data = new byte[0];
+            }
             byte[] ret = new byte[3 + Data.Length];
             ret[0] = (byte)DstNode.Id;
             ret[1] = (byte)Data.Length;
@@ -89,95 +99,7 @@ namespace ZWave.BasicApplication.Operations
             var payload = ou.DataFrame.Payload;
             if (payload != null && payload.Length > 1)
             {
-                SpecificResult.FuncId = payload[0];
-                SpecificResult.TransmitStatus = (TransmitStatuses)payload[1];
-                int index = 3;
-                if (payload.Length > index)
-                {
-                    SpecificResult.HasTxTransmitReport = true;
-                    SpecificResult.TransmitTicks = (ushort)((payload[index - 1] << 8) + payload[index]);
-                    index++;
-                    if (payload.Length > index)
-                    {
-                        SpecificResult.RepeatersCount = payload[index];
-                        index += 5;
-                        if (payload.Length > index)
-                        {
-                            SpecificResult.RssiValuesIncoming = new sbyte[] { (sbyte)payload[index - 4], (sbyte)payload[index - 3], (sbyte)payload[index - 2], (sbyte)payload[index - 1], (sbyte)payload[index] };
-                            index++;
-                            if (payload.Length > index)
-                            {
-                                SpecificResult.AckChannelNo = payload[index];
-                                index++;
-                                if (payload.Length > index)
-                                {
-                                    SpecificResult.LastTxChannelNo = payload[index];
-                                    index++;
-                                    if (payload.Length > index)
-                                    {
-                                        SpecificResult.RouteScheme = (RoutingSchemes)payload[index];
-                                        index += 4;
-                                        if (payload.Length > index)
-                                        {
-                                            SpecificResult.Repeaters = new byte[]
-                                            {
-                                                payload[index - 3],
-                                                payload[index - 2],
-                                                payload[index - 1],
-                                                payload[index]
-                                            };
-                                            index++;
-                                            if (payload.Length > index)
-                                            {
-                                                SpecificResult.RouteSpeed = payload[index];
-                                                index++;
-                                                if (payload.Length > index)
-                                                {
-                                                    SpecificResult.RouteTries = payload[index];
-                                                    index++;
-                                                    if (payload.Length > index)
-                                                    {
-                                                        SpecificResult.LastFailedLinkFrom = payload[index];
-                                                        index++;
-                                                        if (payload.Length > index)
-                                                        {
-                                                            SpecificResult.LastFailedLinkTo = payload[index];
-                                                            index++;
-                                                            if (payload.Length > index)
-                                                            {
-                                                                SpecificResult.UsedTxpower = (sbyte)payload[index];
-                                                                index++;
-                                                                if (payload.Length > index)
-                                                                {
-                                                                    SpecificResult.MeasuredNoiseFloor = (sbyte)payload[index];
-                                                                    index++;
-                                                                    if (payload.Length > index)
-                                                                    {
-                                                                        SpecificResult.AckDestinationUsedTxPower = (sbyte)payload[index];
-                                                                        index++;
-                                                                        if (payload.Length > index)
-                                                                        {
-                                                                            SpecificResult.DestinationAckMeasuredRSSI = (sbyte)payload[index];
-                                                                            index++;
-                                                                            if (payload.Length > index)
-                                                                            {
-                                                                                SpecificResult.DestinationckMeasuredNoiseFloor = (sbyte)payload[index];
-                                                                            }
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                SpecificResult.FillFromTxReportPayload(payload);
             }
         }
 
@@ -208,11 +130,15 @@ namespace ZWave.BasicApplication.Operations
         public bool HasTxTransmitReport { get; set; }
         public ushort TransmitTicks { get; set; }
         public byte RepeatersCount { get; set; }
+        /// <summary>RSSI of the ACK frame (Controller Node Send Protocol Data (0xAC) / NLS TX report byte 5).</summary>
+        public sbyte AckRssi { get; set; }
         public sbyte[] RssiValuesIncoming { get; set; }
         public byte AckChannelNo { get; set; }
         public byte LastTxChannelNo { get; set; }
         public RoutingSchemes RouteScheme { get; set; }
         public byte[] Repeaters { get; set; }
+        /// <summary>Combined beam/speed byte (beam_1000ms bit6, beam_250ms bit5, last_route_speed bits 0-2). Used for Request Protocol CC Encryption (0x6C) callback.</summary>
+        public byte BeamSpeedByte { get; set; }
         public byte RouteSpeed { get; set; }
         public byte RouteTries { get; set; }
         public byte LastFailedLinkFrom { get; set; }
@@ -224,6 +150,113 @@ namespace ZWave.BasicApplication.Operations
         public sbyte DestinationckMeasuredNoiseFloor { get; set; }
         public SubstituteStatuses TxSubstituteStatus { get; set; }
 
+        /// <summary>
+        /// Fills this result from the callback payload per Z-Wave Host API spec (CSWG).
+        /// CSWG controller_node_send_data_command: obsolete "Command Class" and "Command ID" removed;
+        /// layout is [0]Z-Wave API Command ID, [1]Session identifier, [2]Tx Status, [3..]Tx Status Report.
+        /// Legacy layout (omit Session): [0]Z-Wave API Command ID, [1]Tx Status, [2..]Tx Status Report.
+        /// Tx Status Report: [0-1]Transmit Ticks, [2]Number of repeaters, [3]Ack RSSI, [4-7]RSSI Repeater 0-3,
+        /// [8]ACK Channel No, [9]Tx Channel No, [10]Route Scheme, [11-14]Last Route Repeater 0-3, [15]beam/speed,
+        /// [16]Routing Attempts, [17-18]Last failed link from/to, [19]Tx Power, [20]Noise Floor, [21-23]Destination Ack....
+        /// </summary>
+        public void FillFromTxReportPayload(byte[] payload)
+        {
+            if (payload == null || payload.Length < 2)
+            {
+                return;
+            }
+            FuncId = payload[0];
+            int txStatusIndex = 1;
+            if (payload.Length > 2 && IsValidTransmitStatus(payload[2]))
+            {
+                txStatusIndex = 2;
+            }
+            TransmitStatus = (TransmitStatuses)payload[txStatusIndex];
+            int reportStartIndex = txStatusIndex + 1;
+            if (payload.Length <= reportStartIndex + 1)
+            {
+                return;
+            }
+            HasTxTransmitReport = true;
+            TransmitTicks = (ushort)((payload[reportStartIndex] << 8) | payload[reportStartIndex + 1]);
+            if (payload.Length <= reportStartIndex + 2)
+            {
+                return;
+            }
+            RepeatersCount = payload[reportStartIndex + 2];
+            AckRssi = (sbyte)payload[reportStartIndex + 3];
+            if (payload.Length <= reportStartIndex + 7)
+            {
+                return;
+            }
+            RssiValuesIncoming = new sbyte[]
+            {
+                (sbyte)payload[reportStartIndex + 4],
+                (sbyte)payload[reportStartIndex + 5],
+                (sbyte)payload[reportStartIndex + 6],
+                (sbyte)payload[reportStartIndex + 7]
+            };
+            AckChannelNo = payload[reportStartIndex + 8];
+            if (payload.Length <= reportStartIndex + 10)
+            {
+                return;
+            }
+            LastTxChannelNo = payload[reportStartIndex + 9];
+            RouteScheme = (RoutingSchemes)payload[reportStartIndex + 10];
+            if (payload.Length <= reportStartIndex + 15)
+            {
+                return;
+            }
+            Repeaters = new byte[]
+            {
+                payload[reportStartIndex + 11],
+                payload[reportStartIndex + 12],
+                payload[reportStartIndex + 13],
+                payload[reportStartIndex + 14]
+            };
+            BeamSpeedByte = payload[reportStartIndex + 15];
+            RouteSpeed = (byte)(payload[reportStartIndex + 15] & 0x07);
+            if (payload.Length <= reportStartIndex + 16)
+            {
+                return;
+            }
+            RouteTries = payload[reportStartIndex + 16];
+            if (payload.Length <= reportStartIndex + 18)
+            {
+                return;
+            }
+            LastFailedLinkFrom = payload[reportStartIndex + 17];
+            LastFailedLinkTo = payload[reportStartIndex + 18];
+            if (payload.Length <= reportStartIndex + 19)
+            {
+                return;
+            }
+            UsedTxpower = (sbyte)payload[reportStartIndex + 19];
+            if (payload.Length <= reportStartIndex + 21)
+            {
+                return;
+            }
+            MeasuredNoiseFloor = (sbyte)payload[reportStartIndex + 20];
+            AckDestinationUsedTxPower = (sbyte)payload[reportStartIndex + 21];
+            if (payload.Length <= reportStartIndex + 23)
+            {
+                return;
+            }
+            DestinationAckMeasuredRSSI = (sbyte)payload[reportStartIndex + 22];
+            DestinationckMeasuredNoiseFloor = (sbyte)payload[reportStartIndex + 23];
+        }
+
+        private static bool IsValidTransmitStatus(byte status)
+        {
+            return status == (byte)TransmitStatuses.CompleteOk
+                || status == (byte)TransmitStatuses.CompleteNoAcknowledge
+                || status == (byte)TransmitStatuses.CompleteFail
+                || status == (byte)TransmitStatuses.RoutingNotIdle
+                || status == (byte)TransmitStatuses.CompleteNoRoute
+                || status == (byte)TransmitStatuses.CompleteVerified
+                || status == (byte)TransmitStatuses.ResMissing;
+        }
+
         public void CopyFrom(SendDataResult result)
         {
             if (result != null)
@@ -232,11 +265,13 @@ namespace ZWave.BasicApplication.Operations
                 HasTxTransmitReport = result.HasTxTransmitReport;
                 TransmitTicks = result.TransmitTicks;
                 RepeatersCount = result.RepeatersCount;
+                AckRssi = result.AckRssi;
                 RssiValuesIncoming = result.RssiValuesIncoming;
                 AckChannelNo = result.AckChannelNo;
                 LastTxChannelNo = result.LastTxChannelNo;
                 RouteScheme = result.RouteScheme;
                 Repeaters = result.Repeaters;
+                BeamSpeedByte = result.BeamSpeedByte;
                 RouteSpeed = result.RouteSpeed;
                 RouteTries = result.RouteTries;
                 LastFailedLinkFrom = result.LastFailedLinkFrom;
@@ -257,11 +292,13 @@ namespace ZWave.BasicApplication.Operations
                 HasTxTransmitReport = result.HasTxTransmitReport;
                 TransmitTicks += result.TransmitTicks;
                 RepeatersCount = result.RepeatersCount;
+                AckRssi = result.AckRssi;
                 RssiValuesIncoming = result.RssiValuesIncoming;
                 AckChannelNo = result.AckChannelNo;
                 LastTxChannelNo = result.LastTxChannelNo;
                 RouteScheme = result.RouteScheme;
                 Repeaters = result.Repeaters;
+                BeamSpeedByte = result.BeamSpeedByte;
                 RouteSpeed = result.RouteSpeed;
                 RouteTries += result.RouteTries;
                 LastFailedLinkFrom = result.LastFailedLinkFrom;

@@ -1317,6 +1317,61 @@ namespace ZWave.BasicApplication.Devices
             return ExecuteAsync(new SerialApiGetLRNodesOperation(Network), completedCallback);
         }
 
+        /// <summary>
+        /// Syncs host view of NLS state from controller module NVM (e.g. after GetCapabilities).
+        /// Only runs if the module reports support for Get NLS Nodes (0xC0). Call after SupportedSerialApiCommands is set.
+        /// </summary>
+        public void SyncNlsStateFromModule()
+        {
+            if (Network == null)
+            {
+                return;
+            }
+            if (SupportedSerialApiCommands == null || !SupportedSerialApiCommands.Contains((byte)CommandTypes.CmdSerialApiGetNlsNodes))
+            {
+                return;
+            }
+            var nlsResult = SerialApiGetNlsNodes();
+            if (!nlsResult || nlsResult.IncludedNodes == null)
+            {
+                return;
+            }
+            foreach (var node in nlsResult.IncludedNodes)
+            {
+                Network.SetNlsState(node, true);
+            }
+        }
+
+        public SerialApiGetNlsNodesResult SerialApiGetNlsNodes()
+        {
+            return (SerialApiGetNlsNodesResult)Execute(new SerialApiGetNlsNodesOperation(Network));
+        }
+
+        public ActionToken SerialApiGetNlsNodes(Action<IActionItem> completedCallback)
+        {
+            return ExecuteAsync(new SerialApiGetNlsNodesOperation(Network), completedCallback);
+        }
+
+        public EnableNodeNlsResult EnableNodeNls(NodeTag nodeId)
+        {
+            return (EnableNodeNlsResult)Execute(new EnableNodeNlsOperation(Network, nodeId));
+        }
+
+        public ActionToken EnableNodeNls(NodeTag nodeId, Action<IActionItem> completedCallback)
+        {
+            return ExecuteAsync(new EnableNodeNlsOperation(Network, nodeId), completedCallback);
+        }
+
+        public GetNodeNlsStateResult GetNodeNlsState(NodeTag nodeId)
+        {
+            return (GetNodeNlsStateResult)Execute(new GetNodeNlsStateOperation(Network, nodeId));
+        }
+
+        public ActionToken GetNodeNlsState(NodeTag nodeId, Action<IActionItem> completedCallback)
+        {
+            return ExecuteAsync(new GetNodeNlsStateOperation(Network, nodeId), completedCallback);
+        }
+
         public ActionResult SetExtIntLevel(byte intSrc, bool triggerLevel)
         {
             return Execute(new SetExtIntLevelOperation(intSrc, triggerLevel));

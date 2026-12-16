@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // SPDX-FileCopyrightText: Silicon Laboratories Inc. <https://www.silabs.com>
+// SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -15,6 +16,7 @@ using ZWave.Devices;
 using ZWave.Enums;
 using ZWave.Layers.Frame;
 using ZWave.Security;
+using ZWave.Security.S2;
 
 namespace ZWave.BasicApplication
 {
@@ -30,6 +32,8 @@ namespace ZWave.BasicApplication
         #region Security Fields
 
         private byte _fragmentSequenceCounter = 1;
+        private static byte _nlsSupervisionSessionId;
+        private const int NlsSendProtocolDataMaxAttempts = 3;
 
         #endregion
 
@@ -253,6 +257,118 @@ namespace ZWave.BasicApplication
                                                     _isPrevDecryptFailed[srcNode] = false;
                                                 }
                                                 ApplyS2MessageExtensionsOnSuccess(srcNode, cmdData, ref additionalAction);
+                                                // NLS: When decrypted inner command is a protocol CC,
+                                                // transfer to module via Transfer Protocol CC (0x69) command
+                                                if (data != null && data.Length > 0 && (data[0] < 0x20 /*0x00..0x1F are protocol CCs*/))
+                                                {
+                                                    var nlsPeerNodeId = new InvariantPeerNodeId(destNode, srcNode);
+                                                    byte decryptionKey = (byte)SecuritySchemes.NONE;
+                                                    SecuritySchemes scheme = SecuritySchemes.NONE;
+                                                    if (SecurityManagerInfo.ScKeys.TryGetValue(nlsPeerNodeId, out var nlsSckey))
+                                                    {
+                                                        scheme = nlsSckey.SecurityScheme;
+                                                        // S2_TEMP cannot be mapped; use NONE as fallback.
+                                                        decryptionKey = scheme == SecuritySchemes.S2_TEMP ? (byte)SecuritySchemes.NONE : (byte)scheme;
+                                                    }
+
+                                                    ($"NLS:{Environment.NewLine}" +
+                                                        $"RECEIVED: S2-Encapsulated Protocol Command{Environment.NewLine}" +
+                                                        $"│ Source Node:      {srcNode.ToString()}{Environment.NewLine}" +
+                                                        $"│ Destination Node: {destNode.ToString()}{Environment.NewLine}" +
+                                                        $"│ Security Scheme:  {scheme}{Environment.NewLine}" +
+                                                        $"│ Data:             {data.GetHex()}{Environment.NewLine}" +
+                                                        $"│ Decryption Key:   0x{decryptionKey:X2}{Environment.NewLine}" +
+                                                        $"└─")._DLOG();
+
+                                                    var transferOp = new TransferProtocolCcOperation(_network, srcNode, decryptionKey, data);
+                                                    if (additionalAction != null)
+                                                        additionalAction = new ActionSerialGroup(transferOp, additionalAction);
+                                                    else
+                                                        additionalAction = transferOp;
+                                                }
+                                                // NLS: When decrypted inner command is NLS State Report (capability and state enabled),
+                                                // update in-memory state and module NVM via Enable Node NLS (0x6A)
+                                                else if (data != null && data.Length >= 3 &&
+                                                    data[0] == COMMAND_CLASS_SECURITY_2_V2.ID &&
+                                                    data[1] == COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_REPORT.ID)
+                                                {
+                                                    var nlsReport = (COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_REPORT)data;
+                                                    if (nlsReport.properties1.capability != 0 && nlsReport.properties1.nlsState != 0)
+                                                    {
+                                                        SecurityManagerInfo.Network.SetNlsState(srcNode, true);
+                                                        if (IsEnableNodeNlsSerialApiSupported())
+                                                        {
+                                                            var enableNlsOp = new EnableNodeNlsOperation(_network, srcNode);
+                                                            if (additionalAction != null)
+                                                            {
+                                                                additionalAction = new ActionSerialGroup(enableNlsOp, additionalAction);
+                                                            }
+                                                            else
+                                                            {
+                                                                additionalAction = enableNlsOp;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                // NLS: When decrypted inner command is NLS Node List Get, respond with NLS Node List Report
+                                                else if (data != null && data.Length >= 2 &&
+                                                    data[0] == COMMAND_CLASS_SECURITY_2_V2.ID &&
+                                                    data[1] == COMMAND_CLASS_SECURITY_2_V2.NLS_NODE_LIST_GET.ID)
+                                                {
+                                                    var nlsGet = (COMMAND_CLASS_SECURITY_2_V2.NLS_NODE_LIST_GET)data;
+                                                    ushort startNodeId = (ushort)((nlsGet.properties1.startNodeIdMsb << 8) | (nlsGet.startNodeIdLsb.HasValue ? nlsGet.startNodeIdLsb : 0));
+                                                    const int maxEntriesPerReport = 15;
+                                                    var nlsNodeIds = SecurityManagerInfo.Network.GetNlsNodeIdsFrom(startNodeId, maxEntriesPerReport, out ushort nextNodeId);
+                                                    var report = new COMMAND_CLASS_SECURITY_2_V2.NLS_NODE_LIST_REPORT();
+                                                    report.numberOfEntries = (byte)nlsNodeIds.Count;
+                                                    foreach (var nodeId in nlsNodeIds)
+                                                    {
+                                                        var schemesList = new List<SecuritySchemes>();
+                                                        if (SecurityManagerInfo.Network.HasSecurityScheme(nodeId, SecuritySchemes.S2_ACCESS))
+                                                            schemesList.Add(SecuritySchemes.S2_ACCESS);
+                                                        if (SecurityManagerInfo.Network.HasSecurityScheme(nodeId, SecuritySchemes.S2_AUTHENTICATED))
+                                                            schemesList.Add(SecuritySchemes.S2_AUTHENTICATED);
+                                                        if (SecurityManagerInfo.Network.HasSecurityScheme(nodeId, SecuritySchemes.S2_UNAUTHENTICATED))
+                                                            schemesList.Add(SecuritySchemes.S2_UNAUTHENTICATED);
+                                                        if (SecurityManagerInfo.Network.HasSecurityScheme(nodeId, SecuritySchemes.S0))
+                                                            schemesList.Add(SecuritySchemes.S0);
+                                                        byte grantedKeysByte = KEXSetConfirmResult.ConvertToNetworkKeyFlags(schemesList.ToArray());
+                                                        var entry = new COMMAND_CLASS_SECURITY_2_V2.NLS_NODE_LIST_REPORT.TVG1();
+                                                        entry.properties1.nodeIdMsb = (byte)((nodeId >> 8) & 0x0F);
+                                                        entry.properties1.nlsState = 1;
+                                                        entry.nodeIdLsb = (byte)(nodeId & 0xFF);
+                                                        entry.grantedKeys = grantedKeysByte;
+                                                        report.vg1.Add(entry);
+                                                    }
+                                                    report.properties1.nextNlsNodeIdMsb = (byte)((nextNodeId >> 8) & 0x0F);
+                                                    report.nextNlsNodeIdLsb = (byte)(nextNodeId & 0xFF);
+                                                    byte[] reportPayload = report;
+                                                    var sendNlsReportOp = new SendDataOperation(_network, srcNode, reportPayload, SecurityManagerInfo.TxOptions);
+                                                    sendNlsReportOp.SubstituteSettings.SetFlag(SubstituteFlags.UseSecurity);
+                                                    if (additionalAction != null)
+                                                        additionalAction = new ActionSerialGroup(sendNlsReportOp, additionalAction);
+                                                    else
+                                                        additionalAction = sendNlsReportOp;
+                                                }
+                                                else if (IsOwnNode(destNode) && !isMulticastFrame && !isBroadcastFrame &&
+                                                    data != null && data.Length >= 2 &&
+                                                    data[0] == COMMAND_CLASS_SECURITY_2_V2.ID &&
+                                                    data[1] == COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_GET.ID)
+                                                {
+                                                    QueueNlsStateReport(srcNode, ref additionalAction);
+                                                }
+                                                else if (IsOwnNode(destNode) && !isMulticastFrame && !isBroadcastFrame &&
+                                                    data != null && data.Length >= 3 &&
+                                                    data[0] == COMMAND_CLASS_SECURITY_2_V2.ID &&
+                                                    data[1] == COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_SET.ID)
+                                                {
+                                                    var nlsSet = (COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_SET)data;
+                                                    if (nlsSet.nlsState == 1)
+                                                    {
+                                                        SecurityManagerInfo.Network.SetNlsState(SecurityManagerInfo.Network.NodeTag, true);
+                                                        QueueEnableNodeNls(SecurityManagerInfo.Network.NodeTag, ref additionalAction);
+                                                    }
+                                                }
                                                 bool hasMpanExtension = false;
                                                 if (extensions != null && extensions.EncryptedExtensionsList != null && extensions.EncryptedExtensionsList.Count > 0)
                                                 {
@@ -391,6 +507,52 @@ namespace ZWave.BasicApplication
                     }
                 }
             }
+        }
+
+        private bool IsOwnNode(NodeTag node)
+        {
+            var self = SecurityManagerInfo.Network.NodeTag;
+            return self.Id != 0 && node.Id == self.Id;
+        }
+
+        private void QueueNlsStateReport(NodeTag destination, ref ActionBase additionalAction)
+        {
+            var report = new COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_REPORT();
+            report.properties1 = new COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_REPORT.Tproperties1
+            {
+                capability = 1,
+                nlsState = (byte)(SecurityManagerInfo.Network.GetNlsState(SecurityManagerInfo.Network.NodeTag) ? 1 : 0)
+            };
+            var send = new SendDataOperation(_network, destination, (byte[])report, SecurityManagerInfo.TxOptions);
+            send.SubstituteSettings.SetFlag(SubstituteFlags.UseSecurity);
+            if (additionalAction != null)
+                additionalAction = new ActionSerialGroup(send, additionalAction);
+            else
+                additionalAction = send;
+        }
+
+        private void QueueEnableNodeNls(NodeTag node, ref ActionBase additionalAction)
+        {
+            if (!IsEnableNodeNlsSerialApiSupported())
+            {
+                return;
+            }
+            var enableNlsOp = new EnableNodeNlsOperation(_network, node);
+            if (additionalAction != null)
+                additionalAction = new ActionSerialGroup(enableNlsOp, additionalAction);
+            else
+                additionalAction = enableNlsOp;
+        }
+
+        private bool IsEnableNodeNlsSerialApiSupported()
+        {
+            var supported = SecurityManagerInfo?.Network?.SupportedSerialApiCommands;
+            if (supported == null)
+            {
+                return false;
+            }
+            byte cmd = (byte)CommandTypes.CmdZWaveEnableNodeNls;
+            return cmd < supported.Length && supported[cmd];
         }
 
         private void ApplyS2MessageExtensionsOnSuccess(NodeTag srcNode, byte[] command, ref ActionBase additionalAction)
@@ -804,9 +966,158 @@ namespace ZWave.BasicApplication
             return new InclusionControllerSecureSupport(_network, SecurityManagerInfo, updateCallback, inclusionControllerStatusUpdateCallback);
         }
 
+        /// <summary>
+        /// Creates the NLS (Network Layer Security) listener for Request Protocol CC Encryption (0x6C) Serial API command.
+        /// Pass the returned operation to AddSubstituteManager(securityManager, nlsOperation) so the listener is started.
+        /// </summary>
+        /// <param name="executeAsync">Callback to run follow-up operations (e.g. SessionClient.ExecuteAsync).</param>
+        /// <param name="onNlsSendCompleted">Optional. Called when Controller Node Send Protocol Data (0xAC) completes, so the host can
+        /// complete the matching SendDataOperation (chip does not send 0x13 transmit report for NLS path).
+        /// Signature: (destinationNodeId, payload, txStatus, txReport).</param>
+        public RequestProtocolCcEncryptionOperation CreateRequestProtocolCcEncryptionOperation(
+            Action<ActionBase> executeAsync,
+            Action<NodeTag, byte[], byte, SendDataResult> onNlsSendCompleted = null)
+        {
+            var op = new RequestProtocolCcEncryptionOperation { NetworkView = SecurityManagerInfo.Network };
+            op.ReceivedCallback = data => HandleProtocolCcEncryptionRequest(data, executeAsync, onNlsSendCompleted);
+            return op;
+        }
+
+        /// <summary>
+        /// Sends a Request Protocol CC Encryption (0x6C) callback to the module (e.g. on error or after Controller Node Send Protocol Data (0xAC) completes).
+        /// The host must always respond to every 0x6C request with a callback per the host API spec.
+        /// </summary>
+        private void SendRequestProtocolCcEncryptionCallback(byte sessionId, byte txStatus, SendDataResult txReport, Action<ActionBase> executeAsync)
+        {
+            if (executeAsync == null)
+            {
+                return;
+            }
+            if (sessionId == 0)
+            {
+                return;
+            }
+            "NLS 0x6C callback sent: sessionId={0}, txStatus=0x{1:X2}"._DLOG(sessionId, txStatus);
+            executeAsync(new RequestProtocolCcEncryptionCallbackOperation(sessionId, txStatus, txReport));
+        }
+
+        /// <summary>
+        /// Handles a Request Protocol CC Encryption (0x6C) request from the module.
+        /// The module may send 0x6C (e.g. when it intercepts Send Data (0x13) for protocol (0x01) frames to NLS nodes
+        /// and asks the host to provide S2-encrypted payload via 0xAC). We encrypt the payload with S2, send via
+        /// Controller Node Send Protocol Data (0xAC), and report TX via 0x6C callback.
+        /// On any error we still send a 0x6C callback with a failure status so the module is not left waiting.
+        /// </summary>
+        private void HandleProtocolCcEncryptionRequest(
+            RequestProtocolCcEncryptionData data,
+            Action<ActionBase> executeAsync,
+            Action<NodeTag, byte[], byte, SendDataResult> onNlsSendCompleted)
+        {
+            if (!IsActive)
+            {
+                if (executeAsync != null)
+                {
+                    SendRequestProtocolCcEncryptionCallback(data.SessionId, (byte)TransmitStatuses.CompleteFail, null, executeAsync);
+                    onNlsSendCompleted?.Invoke(data.DestinationNodeId, data.Payload, (byte)TransmitStatuses.CompleteFail, null);
+                }
+                return;
+            }
+            if (executeAsync == null)
+            {
+                return;
+            }
+            NodeTag srcNode = SecurityManagerInfo.Network.NodeTag;
+            NodeTag dstNode = data.DestinationNodeId;
+            var peerNodeId = new InvariantPeerNodeId(srcNode, dstNode);
+            if (!SecurityManagerInfo.ScKeys.ContainsKey(peerNodeId))
+            {
+                var scheme = SecurityManagerInfo.Network.GetCurrentOrSwitchToHighestSecurityScheme(dstNode);
+                if (scheme == SecuritySchemes.NONE)
+                {
+                    SendRequestProtocolCcEncryptionCallback(data.SessionId, (byte)TransmitStatuses.CompleteFail, null, executeAsync);
+                    onNlsSendCompleted?.Invoke(data.DestinationNodeId, data.Payload, (byte)TransmitStatuses.CompleteFail, null);
+                    return;
+                }
+                SecurityManagerInfo.ActivateNetworkKeyS2ForNode(peerNodeId, scheme, _network.IsLongRange(dstNode) && _network.IsLongRangeEnabled(dstNode));
+            }
+            if (!SecurityManagerInfo.ScKeys.TryGetValue(peerNodeId, out SinglecastKey sckey))
+            {
+                SendRequestProtocolCcEncryptionCallback(data.SessionId, (byte)TransmitStatuses.CompleteFail, null, executeAsync);
+                onNlsSendCompleted?.Invoke(data.DestinationNodeId, data.Payload, (byte)TransmitStatuses.CompleteFail, null);
+                return;
+            }
+            byte[] payloadToEncrypt = data.Payload;
+            if ((data.UseSupervision & 0x80) != 0)
+            {
+                if (++_nlsSupervisionSessionId == 0 || _nlsSupervisionSessionId > 0x3F)
+                {
+                    _nlsSupervisionSessionId = 1;
+                }
+                    
+                var supervisionGet = new COMMAND_CLASS_SUPERVISION.SUPERVISION_GET
+                {
+                    properties1 = new COMMAND_CLASS_SUPERVISION.SUPERVISION_GET.Tproperties1() { sessionId = _nlsSupervisionSessionId },
+                    encapsulatedCommandLength = (byte)data.Payload.Length,
+                    encapsulatedCommand = new List<byte>(data.Payload)
+                };
+                payloadToEncrypt = supervisionGet;
+            }
+            byte[] encryptedMsg = _securityS2CryptoProvider.EncryptSinglecastCommand(
+                sckey, SecurityManagerInfo.SpanTable, srcNode, dstNode, SecurityManagerInfo.Network.HomeId, payloadToEncrypt, null, new SubstituteSettings());
+            if (encryptedMsg == null)
+            {
+                SendRequestProtocolCcEncryptionCallback(data.SessionId, (byte)TransmitStatuses.CompleteFail, null, executeAsync);
+                onNlsSendCompleted?.Invoke(data.DestinationNodeId, data.Payload, (byte)TransmitStatuses.CompleteFail, null);
+                return;
+            }
+            void SendProtocolDataAttempt(int attempt)
+            {
+                var sendOp = new ControllerNodeSendProtocolDataOperation(_network, dstNode, encryptedMsg, data.ProtocolMetadata, data.SessionId);
+                sendOp.CompletedCallback = completed =>
+                {
+                    var sendResult = (completed as ControllerNodeSendProtocolDataOperation)?.SpecificResult;
+                    var status = sendResult?.TransmitStatus ?? TransmitStatuses.ResMissing;
+                    var completedAction = completed as ActionBase;
+                    if (status == TransmitStatuses.ResMissing &&
+                        completedAction != null &&
+                        completedAction.Result.State == ZWave.ActionStates.Failed)
+                    {
+                        status = TransmitStatuses.CompleteFail;
+                    }
+                    bool success = status == TransmitStatuses.CompleteOk || status == TransmitStatuses.CompleteVerified;
+                    bool canRetry = !success
+                        && attempt < NlsSendProtocolDataMaxAttempts
+                        && status != TransmitStatuses.ResMissing;
+                    if (canRetry)
+                    {
+                        SendProtocolDataAttempt(attempt + 1);
+                        return;
+                    }
+                    SendRequestProtocolCcEncryptionCallback(data.SessionId, (byte)status, sendResult, executeAsync);
+                    onNlsSendCompleted?.Invoke(data.DestinationNodeId, data.Payload, (byte)status, sendResult);
+                };
+                executeAsync(sendOp);
+            }
+            SendProtocolDataAttempt(1);
+        }
+
         public override ActionBase SubstituteActionInternal(ApiOperation apiAction)
         {
             ActionBase ret = null;
+            var flags = apiAction.SubstituteSettings?.SubstituteFlags ?? SubstituteFlags.None;
+            var nodeId = apiAction is SendDataOperation _sdo
+                ? _sdo.DstNode.Id
+                : (apiAction is SendDataExOperation _sdxo ? _sdxo.DstNode.Id : 0);
+            var dataLen = apiAction is SendDataOperation _sd
+                ? (_sd.Data?.Length ?? 0)
+                : (apiAction is SendDataExOperation _sdx ? (_sdx.Data?.Length ?? 0) : 0);
+            var data0 = (apiAction is SendDataOperation _sd2 && _sd2.Data != null && _sd2.Data.Length > 0)
+                ? _sd2.Data[0]
+                : (apiAction is SendDataExOperation _sdx2 && _sdx2.Data != null && _sdx2.Data.Length > 0
+                    ? _sdx2.Data[0]
+                    : (byte)0);
+            ($"[Security Substitute] type={apiAction?.GetType().Name} nodeId={nodeId} dataLen={dataLen} data0=0x{data0:X2} "
+                + $"SubstituteFlags=0x{(int)flags:X}")._DLOG();
             if (apiAction is SendDataExOperation)
             {
                 SetWasRetransmittedOnS2NonceGet(apiAction);
@@ -837,6 +1148,8 @@ namespace ZWave.BasicApplication
                 }
                 else
                 {
+                    if (apiAction.SubstituteSettings.HasFlag(SubstituteFlags.DenySecurity))
+                        $"[Security Substitute] SendDataExOperation: skipping S2 (DenySecurity) nodeId={((SendDataExOperation)apiAction).DstNode.Id}"._DLOG();
                     if (!apiAction.SubstituteSettings.HasFlag(SubstituteFlags.UseMulticast))
                     {
                         var sendDataExAction = (SendDataExOperation)apiAction;
@@ -885,6 +1198,8 @@ namespace ZWave.BasicApplication
                 }
                 else
                 {
+                    if (apiAction.SubstituteSettings.HasFlag(SubstituteFlags.DenySecurity))
+                        $"[Security Substitute] SendDataOperation: skipping S2 (DenySecurity) nodeId={((SendDataOperation)apiAction).DstNode.Id}"._DLOG();
                     if (!apiAction.SubstituteSettings.HasFlag(SubstituteFlags.UseMulticast))
                     {
                         ret = apiAction;
