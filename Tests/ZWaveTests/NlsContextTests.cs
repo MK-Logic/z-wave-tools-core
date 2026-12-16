@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
+using System;
 using System.Linq;
 using NUnit.Framework;
 using ZWave.Devices;
+using ZWave.Enums;
 
 namespace ZWaveTests
 {
@@ -210,6 +212,40 @@ namespace ZWaveTests
 
             Assert.IsNotNull(network.Nls);
             Assert.AreEqual(17, network.Nls.OwnNodeId);
+        }
+
+        [Test]
+        public void NodeListReport_OwnEntryHasTheKeysOfTheController()
+        {
+            var network = new NetworkViewPoint { NodeTag = new NodeTag(1) };
+            network.Nls.NlsCapable = true;
+            network.Nls.OnNetworkReset(true);
+
+            var all = NlsNodeListCodec.ParseReport(NlsProtocolPolicy.BuildNodeListResponse(network.Nls, SecuritySchemes.S2_ACCESS, true, 0, false));
+            Assert.AreEqual(1, all.Entries[0].NodeId);
+            Assert.AreEqual(0x87, all.Entries[0].GrantedKeys);
+
+            network.IsEnabledS0 = false;
+            var withoutS0 = NlsNodeListCodec.ParseReport(NlsProtocolPolicy.BuildNodeListResponse(network.Nls, SecuritySchemes.S2_ACCESS, true, 0, false));
+            Assert.AreEqual(0x07, withoutS0.Entries[0].GrantedKeys);
+        }
+
+        [TestCase("9F0F0003", "NLS_NODE_LIST_GET", " (Start Node ID 3)")]
+        [TestCase("9F10018002070000", "NLS_NODE_LIST_REPORT", " (Node 2: NLS 1, keys 0x07; Next Node ID 0)")]
+        [TestCase("9F10000000", "NLS_NODE_LIST_REPORT", " (no entries; Next Node ID 0)")]
+        [TestCase("9F1003", "NLS_NODE_LIST_REPORT", " (invalid length)")]
+        [TestCase("9F11", "NLS_STATE_GET", "")]
+        [TestCase("9F1203", "NLS_STATE_REPORT", " (NLS State 1, Capability 1)")]
+        [TestCase("9F1302", "NLS_STATE_SET", " (0x02)")]
+        [TestCase("6C0101060104010100", null, " (Find Nodes in Range)")]
+        [TestCase("6C01010320010F", null, "")]
+        [TestCase("9F01", null, "")]
+        [TestCase("2003FF", null, "")]
+        public void FrameText(string hex, string name, string details)
+        {
+            byte[] payload = Enumerable.Range(0, hex.Length / 2).Select(i => Convert.ToByte(hex.Substring(i * 2, 2), 16)).ToArray();
+            Assert.AreEqual(name, NlsFrameText.Name(payload));
+            Assert.AreEqual(details, NlsFrameText.Details(payload));
         }
     }
 }

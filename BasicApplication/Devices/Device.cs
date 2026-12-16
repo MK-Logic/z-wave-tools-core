@@ -24,12 +24,14 @@ namespace ZWave.BasicApplication.Devices
     {
         #region Properties
         protected NetworkViewPoint _network;
+        private NlsFirmwareSync _nlsFirmwareSync;
         public NetworkViewPoint Network
         {
             get { return _network; }
             set
             {
                 _network = value;
+                _nlsFirmwareSync?.Attach(value);
                 Notify("Network");
             }
         }
@@ -138,6 +140,7 @@ namespace ZWave.BasicApplication.Devices
             : base(ApiTypes.Basic, sessionId, sc, fc, tc)
         {
             _network = new NetworkViewPoint(Notify, preInitNodes: preInitNodes);
+            _nlsFirmwareSync = new NlsFirmwareSync(_network, action => SessionClient.ExecuteAsync(action));
             SessionClient.PostSubstituteAction = action =>
             {
                 ActionBase ret = null;
@@ -1338,7 +1341,7 @@ namespace ZWave.BasicApplication.Devices
             }
             foreach (var node in nlsResult.IncludedNodes)
             {
-                Network.SetNlsState(node, true);
+                Network.SetNlsStateFromFirmware(node.Id);
             }
         }
 

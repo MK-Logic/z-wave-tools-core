@@ -48,6 +48,7 @@
     <Compile Include="WakeOnCriticalMessage\WakeOnCriticalMessageTests.cs" />
     <Compile Include="Devices\EndDeviceSecurityKeysTests.cs" />
     <Compile Include="Devices\NetworkViewPointTests.cs" />
+    <Compile Include="Devices\NlsFirmwareSyncTests.cs" />
     <Compile Include="FakeAction.cs" />
     <Compile Include="FrameLogRecord.cs" />
     <Compile Include="FramesLoggerProvider.cs" />
@@ -59,6 +60,7 @@
     <Compile Include="Security\InclusionControllerTests.cs" />
     <Compile Include="Security\InclusionS2Tests.cs" />
     <Compile Include="Security\KexReportNlsSupportTests.cs" />
+    <Compile Include="Security\RequestProtocolCcEncryptionTests.cs" />
     <Compile Include="Security\SecurityS2CryptoProviderTests.cs" />
     <Compile Include="Security\SecurityTestSettingsServiceTests.cs" />
     <Compile Include="TestBase.cs" />

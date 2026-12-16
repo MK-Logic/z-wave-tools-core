@@ -43,6 +43,10 @@
     <Compile Include="ApplicationLayerTests.cs" />
     <Compile Include="NlsContextTests.cs" />
     <Compile Include="NlsNodeListCodecTests.cs" />
+    <Compile Include="NlsProtocolPolicyTests.cs" />
+    <Compile Include="NlsCoverageTests.cs" />
+    <Compile Include="NlsProtocolTraceTests.cs" />
+    <Compile Include="NlsAuditTests.cs" />
     <Compile Include="CommandClassesProperties\ByteSpecifiedStructTests.cs" />
     <Compile Include="CommandClassesProperties\MixedPropertiesTests.cs" />
     <Compile Include="CommandClassesProperties\SimplePropertiesTests.cs" />

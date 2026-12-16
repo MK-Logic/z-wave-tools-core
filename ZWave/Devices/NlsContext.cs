@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // SPDX-FileCopyrightText: Z-Wave Alliance <https://z-wavealliance.org>
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -98,6 +99,11 @@ namespace ZWave.Devices
         public NlsNodeRegistry Registry { get; } = new NlsNodeRegistry();
 
         /// <summary>
+        /// NLS protocol traffic of the host (Request Protocol CC Encryption, received protocol commands).
+        /// </summary>
+        public NlsProtocolTrace Trace { get; } = new NlsProtocolTrace();
+
+        /// <summary>
         /// Own NLS State, 0 or 1.
         /// </summary>
         public byte OwnNlsState { get; private set; }
@@ -110,7 +116,15 @@ namespace ZWave.Devices
 
         public ushort OwnNodeId { get; set; }
 
-        public byte OwnGrantedKeys { get; set; }
+        /// <summary>
+        /// Keys of the own node. Read when needed, because the enabled Security Classes can change after NLS has been enabled.
+        /// </summary>
+        public Func<byte> OwnGrantedKeysSource { get; set; }
+
+        public byte OwnGrantedKeys
+        {
+            get { return OwnGrantedKeysSource != null ? OwnGrantedKeysSource() : (byte)0; }
+        }
 
         /// <summary>
         /// Test override: the controller does not send NLS State Set after S2 bootstrapping.
@@ -123,6 +137,33 @@ namespace ZWave.Devices
         public bool TestSuppressJoiningNlsSupport { get; set; }
 
         /// <summary>
+        /// Maximum payload of a Z-Wave frame in the classic network, used for the NLS Node List Report.
+        /// Set by the application from the Serial API; 46 is the smallest classic value.
+        /// </summary>
+        public int MaxPayloadClassic { get; set; } = 46;
+
+        /// <summary>
+        /// Maximum payload of a Z-Wave Long Range frame, used for the NLS Node List Report to a Long Range node.
+        /// </summary>
+        public int MaxPayloadLongRange { get; set; } = 46;
+
+        /// <summary>
+        /// The Z-Wave module supports the NLS Serial API (Enable Node NLS 0x6A, Controller Node Send Protocol Data 0xAC).
+        /// Without it protocol commands are not NLS encrypted by the module.
+        /// </summary>
+        public bool FirmwareSupportsNls { get; set; }
+
+        /// <summary>
+        /// The own NLS State changed from 0 to 1.
+        /// </summary>
+        public event Action OwnEnabled;
+
+        /// <summary>
+        /// The NLS State of another node changed from 0 to 1 (or the node became known with NLS enabled).
+        /// </summary>
+        public event Action<ushort> NodeEnabled;
+
+        /// <summary>
         /// The node supports Security 2 Command Class, version 2 and therefore NLS (CC:009F.02.00.11.002).
         /// Turning it on for a node that already runs its own network enables NLS for itself (CC:009F.02.00.11.025).
         /// </summary>
@@ -131,6 +172,7 @@ namespace ZWave.Devices
             get { return _nlsCapable; }
             set
             {
+                bool enabled = false;
                 lock (_lock)
                 {
                     if (_nlsCapable == value)
@@ -142,7 +184,7 @@ namespace ZWave.Devices
                     {
                         if (IsSisOrPrimary)
                         {
-                            EnableOwnNls();
+                            enabled = EnableOwnNls();
                         }
                     }
                     else
@@ -151,6 +193,7 @@ namespace ZWave.Devices
                         Registry.Clear();
                     }
                 }
+                RaiseOwnEnabled(enabled);
             }
         }
 
@@ -176,8 +219,9 @@ namespace ZWave.Devices
                     return false;
                 }
                 EnableOwnNls();
-                return true;
             }
+            RaiseOwnEnabled(true);
+            return true;
         }
 
         /// <summary>
@@ -186,6 +230,7 @@ namespace ZWave.Devices
         /// </summary>
         public void OnNetworkReset(bool isController)
         {
+            bool enabled = false;
             lock (_lock)
             {
                 OwnNlsState = 0;
@@ -193,9 +238,10 @@ namespace ZWave.Devices
                 IsSisOrPrimary = isController;
                 if (isController && NlsCapable)
                 {
-                    EnableOwnNls();
+                    enabled = EnableOwnNls();
                 }
             }
+            RaiseOwnEnabled(enabled);
         }
 
         /// <summary>
@@ -216,14 +262,16 @@ namespace ZWave.Devices
         /// </summary>
         public void OnBecameSis()
         {
+            bool enabled = false;
             lock (_lock)
             {
                 IsSisOrPrimary = true;
                 if (NlsCapable)
                 {
-                    EnableOwnNls();
+                    enabled = EnableOwnNls();
                 }
             }
+            RaiseOwnEnabled(enabled);
         }
 
         /// <summary>
@@ -240,9 +288,60 @@ namespace ZWave.Devices
             Registry.Set(nodeId, 0, grantedKeys);
         }
 
+        /// <summary>
+        /// A known node has NLS enabled (NLS State Set confirmed by NLS State Get).
+        /// </summary>
         public void OnNodeNlsEnabled(ushort nodeId)
         {
+            var entry = Registry.Get(nodeId);
+            if (entry == null || entry.NlsState == 1)
+            {
+                return;
+            }
             Registry.SetState(nodeId, 1);
+            NodeEnabled?.Invoke(nodeId);
+        }
+
+        /// <summary>
+        /// A node has NLS enabled, also if it is not known yet (Get NLS Nodes from the module NVM, received NLS State Report).
+        /// </summary>
+        public void OnNodeNlsEnabled(ushort nodeId, byte grantedKeysIfUnknown)
+        {
+            if (nodeId == 0)
+            {
+                return;
+            }
+            var entry = Registry.Get(nodeId);
+            if (entry != null && entry.NlsState == 1)
+            {
+                return;
+            }
+            Registry.Set(nodeId, 1, entry != null ? entry.GrantedKeys : grantedKeysIfUnknown);
+            NodeEnabled?.Invoke(nodeId);
+        }
+
+        /// <summary>
+        /// The module NVM lists the node as NLS enabled (Get NLS Nodes, 0xC0). No event, the module knows it already.
+        /// </summary>
+        public void OnFirmwareNodeNlsEnabled(ushort nodeId, byte grantedKeysIfUnknown)
+        {
+            if (nodeId == 0)
+            {
+                return;
+            }
+            var entry = Registry.Get(nodeId);
+            Registry.Set(nodeId, 1, entry != null ? entry.GrantedKeys : grantedKeysIfUnknown);
+        }
+
+        /// <summary>
+        /// The module NVM lists the own node as NLS enabled (Get NLS Nodes, 0xC0). No event, the module knows it already.
+        /// </summary>
+        public void OnFirmwareOwnNlsEnabled()
+        {
+            lock (_lock)
+            {
+                EnableOwnNls();
+            }
         }
 
         public void OnNodeRemoved(ushort nodeId)
@@ -275,12 +374,23 @@ namespace ZWave.Devices
             TestSuppressJoiningNlsSupport = false;
         }
 
-        void EnableOwnNls()
+        /// <returns>true if the own state changed from 0 to 1</returns>
+        bool EnableOwnNls()
         {
+            bool changed = OwnNlsState != 1;
             OwnNlsState = 1;
             if (OwnNodeId > 0)
             {
                 Registry.Set(OwnNodeId, 1, OwnGrantedKeys);
+            }
+            return changed;
+        }
+
+        void RaiseOwnEnabled(bool enabled)
+        {
+            if (enabled)
+            {
+                OwnEnabled?.Invoke();
             }
         }
     }

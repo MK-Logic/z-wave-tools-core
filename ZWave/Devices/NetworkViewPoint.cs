@@ -34,6 +34,7 @@ namespace ZWave.Devices
             IsEnabledS2_ACCESS = true;
             IsEnabledS2_AUTHENTICATED = true;
             IsEnabledS2_UNAUTHENTICATED = true;
+            Nls.OwnGrantedKeysSource = () => GetGrantedKeys(NodeTag.Id);
         }
 
         // Do not remove default .ctor - it's needed for integration tests!
@@ -452,9 +453,79 @@ namespace ZWave.Devices
             SetNlsState(node.Id, value);
         }
 
+        /// <summary>
+        /// Sets the NLS state of a node in <see cref="Nls"/>. NLS of the own node cannot be disabled; it is reset
+        /// only when the node leaves the network (NlsContext.OnNetworkReset, OnJoinedNetwork).
+        /// </summary>
         public void SetNlsState(ushort nodeId, bool value)
         {
-            Nodes[nodeId].NlsState = value;
+            if (nodeId == 0)
+            {
+                return;
+            }
+            if (nodeId == NodeTag.Id)
+            {
+                if (value)
+                {
+                    Nls.HandleStateSet(1);
+                }
+                return;
+            }
+            if (value)
+            {
+                Nls.OnNodeNlsEnabled(nodeId, GetGrantedKeys(nodeId));
+            }
+            else
+            {
+                Nls.Registry.SetState(nodeId, 0);
+            }
+        }
+
+        /// <summary>
+        /// The module NVM lists the node as NLS enabled (Get NLS Nodes, 0xC0). Updates the NlsContext without
+        /// asking the module to enable it again.
+        /// </summary>
+        public void SetNlsStateFromFirmware(ushort nodeId)
+        {
+            if (nodeId == 0)
+            {
+                return;
+            }
+            if (nodeId == NodeTag.Id)
+            {
+                Nls.OnFirmwareOwnNlsEnabled();
+                return;
+            }
+            Nls.OnFirmwareNodeNlsEnabled(nodeId, GetGrantedKeys(nodeId));
+        }
+
+        /// <summary>
+        /// Granted keys of a node as the bitmask of the KEX Set (S2 Unauthenticated 0x01, S2 Authenticated 0x02,
+        /// S2 Access Control 0x04, S0 0x80).
+        /// </summary>
+        public byte GetGrantedKeys(ushort nodeId)
+        {
+            byte keys = 0;
+            if (HasSecurityScheme(nodeId, SecuritySchemes.S2_UNAUTHENTICATED)) keys |= 0x01;
+            if (HasSecurityScheme(nodeId, SecuritySchemes.S2_AUTHENTICATED)) keys |= 0x02;
+            if (HasSecurityScheme(nodeId, SecuritySchemes.S2_ACCESS)) keys |= 0x04;
+            if (HasSecurityScheme(nodeId, SecuritySchemes.S0)) keys |= 0x80;
+            return keys;
+        }
+
+        /// <summary>
+        /// Highest Security Class granted to a node, without switching the current scheme.
+        /// </summary>
+        public SecuritySchemes GetHighestGrantedScheme(ushort nodeId)
+        {
+            foreach (var scheme in new[] { SecuritySchemes.S2_ACCESS, SecuritySchemes.S2_AUTHENTICATED, SecuritySchemes.S2_UNAUTHENTICATED, SecuritySchemes.S0 })
+            {
+                if (HasSecurityScheme(nodeId, scheme))
+                {
+                    return scheme;
+                }
+            }
+            return SecuritySchemes.NONE;
         }
 
         public bool GetNlsState(NodeTag node)
@@ -464,38 +535,12 @@ namespace ZWave.Devices
 
         public bool GetNlsState(ushort nodeId)
         {
-            return Nodes[nodeId].NlsState;
-        }
-
-        /// <summary>
-        /// Returns NLS-enabled node IDs starting at <paramref name="startNodeId"/> (inclusive), for building NLS Node List Report.
-        /// </summary>
-        /// <param name="startNodeId">First node ID to consider (inclusive).</param>
-        /// <param name="maxCount">Maximum number of node IDs to return.</param>
-        /// <param name="nextNodeId">Next node ID after the last returned, or 0 if no more.</param>
-        /// <returns>List of node IDs that have NLS enabled, in ascending order.</returns>
-        public IReadOnlyList<ushort> GetNlsNodeIdsFrom(ushort startNodeId, int maxCount, out ushort nextNodeId)
-        {
-            var list = new List<ushort>();
-            nextNodeId = 0;
-            for (ushort id = startNodeId; id <= 232 && list.Count < maxCount; id++)
+            if (nodeId != 0 && nodeId == NodeTag.Id)
             {
-                if (id >= 233 && id <= 255)
-                    continue;
-                if (!GetNlsState(id))
-                    continue;
-                list.Add(id);
+                return Nls.OwnNlsState == 1;
             }
-            if (list.Count == maxCount && list.Count > 0)
-            {
-                ushort last = list[list.Count - 1];
-                for (ushort id = (ushort)(last + 1); id <= 232; id++)
-                {
-                    if (id >= 233 && id <= 255) continue;
-                    if (GetNlsState(id)) { nextNodeId = id; break; }
-                }
-            }
-            return list;
+            var entry = Nls.Registry.Get(nodeId);
+            return entry != null && entry.NlsState == 1;
         }
 
         public void SetCommandClasses(byte[] cmdClasses)
