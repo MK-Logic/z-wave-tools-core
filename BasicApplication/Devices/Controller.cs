@@ -68,6 +68,52 @@ namespace ZWave.BasicApplication.Devices
 
         public NodeTag[] IncludedNodes { get; set; }
 
+        /// <summary>
+        /// The SIS role enables NLS for the controller itself (CC:009F.02.00.11.025).
+        /// </summary>
+        private void TrackNlsSisRole()
+        {
+            if (NetworkRole.HasFlag(ControllerRoles.SIS))
+            {
+                Network.Nls.OnBecameSis();
+            }
+        }
+
+        private static bool IsNodeRemoval(ActionBase action)
+        {
+            return action is RemoveNodeOperation || action is RemoveNodeIdOperation ||
+                action is RemoveFailedNodeIdOperation || action is ExclusionTask;
+        }
+
+        /// <summary>
+        /// A removed node leaves the NLS Node List of this controller.
+        /// </summary>
+        private void TrackNlsNodeRemoval(ActionBase action)
+        {
+            if (action == null || !action.Result)
+            {
+                return;
+            }
+            ushort nodeId = 0;
+            if (action.Result is ExclusionResult exclusion && exclusion.AddRemoveNode != null)
+            {
+                nodeId = exclusion.AddRemoveNode.Node.Id;
+            }
+            else if (action.Result is AddRemoveNodeResult removed)
+            {
+                nodeId = removed.Node.Id;
+            }
+            else if (action is RemoveFailedNodeIdOperation removeFailed &&
+                removeFailed.FailedNodeStatus == FailedNodeStatuses.NodeRemoved)
+            {
+                nodeId = removeFailed.ReplacedNode.Id;
+            }
+            if (nodeId > 0 && nodeId != Id)
+            {
+                Network.Nls.OnNodeRemoved(nodeId);
+            }
+        }
+
         public override ActionToken ExecuteAsync(IActionItem actionItem, Action<IActionItem> completedCallback)
         {
             var actionBase = actionItem as ActionBase;
@@ -82,7 +128,10 @@ namespace ZWave.BasicApplication.Devices
                         {
                             GetControllerCapabilitiesResult res = (GetControllerCapabilitiesResult)action.Result;
                             if (res)
+                            {
                                 ControllerCapability = res.ControllerCapability;
+                                TrackNlsSisRole();
+                            }
                             completedCallback?.Invoke(action);
                         }
                     };
@@ -101,6 +150,14 @@ namespace ZWave.BasicApplication.Devices
                         }
                     };
                 }
+                else if (IsNodeRemoval(actionBase))
+                {
+                    actionBase.CompletedCallback = (x) =>
+                    {
+                        TrackNlsNodeRemoval(x as ActionBase);
+                        completedCallback?.Invoke(x);
+                    };
+                }
                 else
                     actionBase.CompletedCallback = completedCallback;
             }
@@ -116,7 +173,12 @@ namespace ZWave.BasicApplication.Devices
                 if (res)
                 {
                     ControllerCapability = res.ControllerCapability;
+                    TrackNlsSisRole();
                 }
+            }
+            else if (IsNodeRemoval(action as ActionBase))
+            {
+                TrackNlsNodeRemoval(action as ActionBase);
             }
             else if (action is GetSucNodeIdOperation)
             {
@@ -333,6 +395,10 @@ namespace ZWave.BasicApplication.Devices
                 if (ret)
                 {
                     SucNodeId = node.Id;
+                    if (isEnable)
+                    {
+                        Network.Nls.OnBecameSis();
+                    }
                 }
                 return new SetSucNodeIdResult(ret)
                 {

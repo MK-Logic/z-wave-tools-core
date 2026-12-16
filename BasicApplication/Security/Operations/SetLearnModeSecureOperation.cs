@@ -126,6 +126,8 @@ namespace ZWave.BasicApplication.Operations
                 else
                 {
                     SpecificResult.LearnModeStatus = LearnModeStatuses.Added;
+                    // CC:009F.02.00.11.024: NLS stays disabled in the new network until its SIS or Primary Controller enables it.
+                    _securityManagerInfo.Network.Nls.OnJoinedNetwork();
                 }
 
                 if (lmc != null)
@@ -254,6 +256,7 @@ namespace ZWave.BasicApplication.Operations
                             if (!(_learnMode is SetVirtualDeviceLearnModeOperation))
                             {
                                 _resetSecurityCallback();
+                                _securityManagerInfo.Network.Nls.OnNetworkReset(_learnMode is SetLearnModeControllerOperation);
                             }
                             SetStateCompleted(unit);
                             break;
