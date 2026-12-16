@@ -304,6 +304,7 @@
     <Compile Include="Devices\BridgeController.cs" />
     <Compile Include="Devices\Controller.cs" />
     <Compile Include="Devices\Device.cs" />
+    <Compile Include="Devices\NlsFirmwareSync.cs" />
     <Compile Include="Devices\InstallerController.cs" />
     <Compile Include="Devices\EndDevice.cs" />
     <Compile Include="Operations\AddNodeOperation.cs" />
