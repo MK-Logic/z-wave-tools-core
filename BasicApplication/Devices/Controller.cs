@@ -79,6 +79,18 @@ namespace ZWave.BasicApplication.Devices
             }
         }
 
+        /// <summary>
+        /// Takes over the role from the last read controller capabilities. In contrast to the tracking of the SIS role this also
+        /// recognizes a Primary Controller in a network without SIS, and a controller that has neither role (any more).
+        /// Call it after GetControllerCapabilities.
+        /// </summary>
+        public void SyncNlsRole()
+        {
+            var role = NetworkRole;
+            bool isPrimaryWithoutSis = !role.HasFlag(ControllerRoles.Secondary) && !role.HasFlag(ControllerRoles.NodeIdServerPresent);
+            Network.Nls.SetRole(role.HasFlag(ControllerRoles.SIS) || isPrimaryWithoutSis);
+        }
+
         private static bool IsNodeRemoval(ActionBase action)
         {
             return action is RemoveNodeOperation || action is RemoveNodeIdOperation ||

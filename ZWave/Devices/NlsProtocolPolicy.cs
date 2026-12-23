@@ -81,6 +81,25 @@ namespace ZWave.Devices
         }
 
         /// <summary>
+        /// The Z-Wave Protocol command a reply answers, or null if the command is no reply or can have more than one cause.
+        /// </summary>
+        public static byte? GetRequestOfReply(byte[] protocolCommand)
+        {
+            if (protocolCommand == null || protocolCommand.Length < 2 || protocolCommand[0] != 0x01)
+            {
+                return null;
+            }
+            switch (protocolCommand[1])
+            {
+                case 0x06: return 0x05; // Range Info, Get Nodes in Range.
+                case 0x13: return 0x12; // Set SUC ACK, Set SUC.
+                case 0x1A: return 0x19; // Reserved IDs, Reserve Node IDs.
+                case 0x20: return 0x1F; // Nodes Exist Reply, Nodes Exist.
+                default: return null;
+            }
+        }
+
+        /// <summary>
         /// Whether a received, S2 decrypted protocol command is given to the Z-Wave module (Transfer Protocol CC, 0x69).
         /// From an NLS-enabled node only in its highest granted Security Class (CC:009F.02.00.11.006), from other nodes always.
         /// </summary>

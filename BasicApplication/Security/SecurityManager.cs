@@ -33,6 +33,12 @@ namespace ZWave.BasicApplication
 
         private byte _fragmentSequenceCounter = 1;
         private static byte _nlsSupervisionSessionId;
+        private static readonly TimeSpan NlsReplyWindow = TimeSpan.FromSeconds(10);
+        /// <summary>
+        /// Protocol commands given to the module (Transfer Protocol CC, 0x69) that it has not answered yet, by Node ID and command.
+        /// </summary>
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Tuple<ushort, byte>, DateTime> _nlsTransferredRequests =
+            new System.Collections.Concurrent.ConcurrentDictionary<Tuple<ushort, byte>, DateTime>();
         private const int NlsSendProtocolDataMaxAttempts = 3;
         /// <summary>'Use Supervision' of Request Protocol CC Encryption (0x6C) is bit 0.</summary>
         private const byte UseSupervisionFlag = 0x01;
@@ -202,6 +208,13 @@ namespace ZWave.BasicApplication
                         var cmd = (COMMAND_CLASS_SECURITY.SECURITY_MESSAGE_ENCAPSULATION)cmdData;
                         byte[] internalNonce = _securityS0CryptoProvider.NonceS0Storage.Find(new OrdinalPeerNodeId(srcNode, destNode), cmd.receiversNonceIdentifier);
                         encryptedFrame = IncomeDecryptS0(packet, lenIndex, packet.Data, srcNode, destNode, cmdData, internalNonce, cmdData[1]);
+                        // CC:009F.02.00.11.006: protocol commands of a node without NLS are accepted at any security level, also S0.
+                        if (encryptedFrame != null && SecurityManagerInfo.Network.Nls.NlsCapable && !isMulticastFrame && !isBroadcastFrame &&
+                            TryParseCommand(encryptedFrame, out _, out _, out _, out byte[] dataS0) &&
+                            TryGetProtocolCommand(dataS0, out byte[] protocolCommandS0, out bool protocolSupervisedS0))
+                        {
+                            HandleReceivedProtocolCommand(srcNode, SecuritySchemes.S0, protocolCommandS0, protocolSupervisedS0, ref additionalAction);
+                        }
                     }
                 }
                 else if (cmdData[0] == COMMAND_CLASS_SECURITY_2.ID)
@@ -263,7 +276,8 @@ namespace ZWave.BasicApplication
                                                 // transfer to module via Transfer Protocol CC (0x69) command
                                                 if (TryGetProtocolCommand(data, out byte[] protocolCommand, out bool protocolSupervised))
                                                 {
-                                                    HandleReceivedProtocolCommand(srcNode, destNode, protocolCommand, protocolSupervised, ref additionalAction);
+                                                    HandleReceivedProtocolCommand(srcNode, GetReceivedSchemeS2(destNode, srcNode),
+                                                        protocolCommand, protocolSupervised, ref additionalAction);
                                                 }
                                                 // NLS: When decrypted inner command is NLS State Report (capability and state enabled),
                                                 // update the NLS state of the node (NlsContext) and the module NVM via Enable Node NLS (0x6A)
@@ -432,13 +446,21 @@ namespace ZWave.BasicApplication
             return self.Id != 0 && node.Id == self.Id;
         }
 
+        /// <summary>
+        /// Security Class of the S2 frame that has just been decrypted, the decryption leaves its key as the active one.
+        /// </summary>
+        private SecuritySchemes GetReceivedSchemeS2(NodeTag destNode, NodeTag srcNode)
+        {
+            return SecurityManagerInfo.ScKeys.TryGetValue(new InvariantPeerNodeId(destNode, srcNode), out var rxKey)
+                ? rxKey.SecurityScheme
+                : SecuritySchemes.NONE;
+        }
+
         private void HandleNlsCommand(NodeTag srcNode, NodeTag destNode, byte[] data, bool isMultiOrBroadcast, ref ActionBase additionalAction)
         {
             var network = SecurityManagerInfo.Network;
             var nls = network.Nls;
-            SecuritySchemes rxScheme = SecurityManagerInfo.ScKeys.TryGetValue(new InvariantPeerNodeId(destNode, srcNode), out var rxKey)
-                ? rxKey.SecurityScheme
-                : SecuritySchemes.NONE;
+            SecuritySchemes rxScheme = GetReceivedSchemeS2(destNode, srcNode);
             bool unicastToSelf = IsOwnNode(destNode) && !isMultiOrBroadcast;
             if (data[1] == COMMAND_CLASS_SECURITY_2_V2.NLS_STATE_GET.ID)
             {
@@ -449,6 +471,12 @@ namespace ZWave.BasicApplication
                 // Enable Node NLS (0x6A) for the own node follows through NlsFirmwareSync.
                 if (data.Length >= 3)
                 {
+                    // Only a SIS or Primary Controller that has NLS enabled itself enables it in other nodes (CC:009F.02.00.11.017,
+                    // CC:009F.02.00.11.025). The module has to know this, because it encrypts protocol commands per destination node.
+                    if (data[2] == 1 && nls.NlsCapable && unicastToSelf && NlsProtocolPolicy.IsS2(rxScheme))
+                    {
+                        network.SetNlsState(srcNode.Id, true);
+                    }
                     NlsProtocolPolicy.HandleStateSet(nls, rxScheme, unicastToSelf, data[2]);
                 }
             }
@@ -509,25 +537,18 @@ namespace ZWave.BasicApplication
         /// Gives a received protocol command to the module (Transfer Protocol CC, 0x69). From an NLS-enabled node only
         /// in its highest granted Security Class (CC:009F.02.00.11.005, CC:009F.02.00.11.006), otherwise dropped.
         /// </summary>
-        private void HandleReceivedProtocolCommand(NodeTag srcNode, NodeTag destNode, byte[] protocolCommand, bool supervised, ref ActionBase additionalAction)
+        private void HandleReceivedProtocolCommand(NodeTag srcNode, SecuritySchemes scheme, byte[] protocolCommand, bool supervised, ref ActionBase additionalAction)
         {
             var network = SecurityManagerInfo.Network;
-            byte decryptionKey = (byte)SecuritySchemes.NONE;
-            SecuritySchemes scheme = SecuritySchemes.NONE;
-            if (SecurityManagerInfo.ScKeys.TryGetValue(new InvariantPeerNodeId(destNode, srcNode), out var nlsSckey))
-            {
-                scheme = nlsSckey.SecurityScheme;
-                // S2_TEMP cannot be mapped; use NONE as fallback.
-                decryptionKey = scheme == SecuritySchemes.S2_TEMP ? (byte)SecuritySchemes.NONE : (byte)scheme;
-            }
+            // S2_TEMP cannot be mapped; use NONE as fallback.
+            byte decryptionKey = scheme == SecuritySchemes.S2_TEMP ? (byte)SecuritySchemes.NONE : (byte)scheme;
             bool nodeNls = network.GetNlsState(srcNode.Id);
             var highest = network.GetHighestGrantedScheme(srcNode.Id);
             bool transfer = NlsProtocolPolicy.ShouldTransferToFirmware(nodeNls, scheme, highest);
 
             ($"NLS:{Environment.NewLine}" +
-                $"RECEIVED: S2-Encapsulated Protocol Command{Environment.NewLine}" +
+                $"RECEIVED: Encapsulated Protocol Command{Environment.NewLine}" +
                 $"│ Source Node:      {srcNode.ToString()}{Environment.NewLine}" +
-                $"│ Destination Node: {destNode.ToString()}{Environment.NewLine}" +
                 $"│ Security Scheme:  {scheme} (highest granted {highest}, NLS {(nodeNls ? 1 : 0)}){Environment.NewLine}" +
                 $"│ Supervised:       {supervised}{Environment.NewLine}" +
                 $"│ Data:             {protocolCommand.GetHex()}{Environment.NewLine}" +
@@ -547,6 +568,10 @@ namespace ZWave.BasicApplication
             if (!transfer)
             {
                 return;
+            }
+            if (protocolCommand.Length > 1 && protocolCommand[0] == 0x01)
+            {
+                _nlsTransferredRequests[Tuple.Create(srcNode.Id, protocolCommand[1])] = DateTime.UtcNow;
             }
             var transferOp = new TransferProtocolCcOperation(_network, srcNode, decryptionKey, protocolCommand);
             if (additionalAction != null)
@@ -1004,6 +1029,7 @@ namespace ZWave.BasicApplication
         /// and asks the host to provide S2-encrypted payload via 0xAC). We encrypt the payload with S2, send via
         /// Controller Node Send Protocol Data (0xAC), and report TX via 0x6C callback.
         /// On any error we still send a 0x6C callback with a failure status so the module is not left waiting.
+        /// The only exception is a refused reply to a non-secure request, see below.
         /// </summary>
         private void HandleProtocolCcEncryptionRequest(
             RequestProtocolCcEncryptionData data,
@@ -1049,6 +1075,20 @@ namespace ZWave.BasicApplication
             }
             NodeTag srcNode = SecurityManagerInfo.Network.NodeTag;
             NodeTag dstNode = data.DestinationNodeId;
+            // CC:009F.02.00.11.005, CC:009F.02.00.11.006: a non-secure protocol command of an NLS-enabled node must not be accepted. The
+            // host never sees it, but the module cannot answer it without the encryption by the host.
+            byte? requestCommand = NlsProtocolPolicy.GetRequestOfReply(data.Payload);
+            var requestKey = Tuple.Create(dstNode.Id, requestCommand ?? 0);
+            if (requestCommand.HasValue && SecurityManagerInfo.Network.Nls.OwnNlsState == 1 && SecurityManagerInfo.Network.GetNlsState(dstNode) &&
+                (!_nlsTransferredRequests.TryGetValue(requestKey, out DateTime receivedAt) || DateTime.UtcNow - receivedAt > NlsReplyWindow))
+            {
+                "NLS: reply {0} to node {1} refused, its request has not been received securely"._DLOG(data.Payload.GetHex(), dstNode.Id);
+                // No 0x6C callback is sent here on purpose. The module learns the session ID only from 0xAC, and a callback with an
+                // unknown session ID can block its serial API until the next reset.
+                onNlsSendCompleted?.Invoke(dstNode, data.Payload, (byte)TransmitStatuses.CompleteFail, null);
+                SecurityManagerInfo.Network.Nls.OnInsecureRequestRefused(dstNode.Id, requestCommand.Value);
+                return;
+            }
             var peerNodeId = new InvariantPeerNodeId(srcNode, dstNode);
             if (!SecurityManagerInfo.ScKeys.ContainsKey(peerNodeId))
             {
@@ -1114,6 +1154,11 @@ namespace ZWave.BasicApplication
                     {
                         SendProtocolDataAttempt(attempt + 1);
                         return;
+                    }
+                    if (success)
+                    {
+                        // One request permits one reply, a failed one may be repeated by the module.
+                        _nlsTransferredRequests.TryRemove(requestKey, out _);
                     }
                     // The module completes the protocol operation (e.g. Delete SUC Return Route) only with 'verified'.
                     // It ignores 'OK', and the host would wait for the callback of that operation until its timeout.

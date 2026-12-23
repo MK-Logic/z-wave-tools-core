@@ -164,6 +164,17 @@ namespace ZWave.Devices
         public event Action<ushort> NodeEnabled;
 
         /// <summary>
+        /// The module wanted to answer a protocol command of an NLS-enabled node that the host has not received securely.
+        /// Parameters are the Node ID and the command the module wanted to answer.
+        /// </summary>
+        public event Action<ushort, byte> InsecureRequestRefused;
+
+        public void OnInsecureRequestRefused(ushort nodeId, byte requestCommand)
+        {
+            InsecureRequestRefused?.Invoke(nodeId, requestCommand);
+        }
+
+        /// <summary>
         /// The node supports Security 2 Command Class, version 2 and therefore NLS (CC:009F.02.00.11.002).
         /// Turning it on for a node that already runs its own network enables NLS for itself (CC:009F.02.00.11.025).
         /// </summary>
@@ -272,6 +283,24 @@ namespace ZWave.Devices
                 }
             }
             RaiseOwnEnabled(enabled);
+        }
+
+        /// <summary>
+        /// Sets the role the controller has in its network, for instance after the application has read it from the module.
+        /// A SIS or Primary Controller enables NLS for itself (CC:009F.02.00.11.025). Losing the role keeps the own NLS State,
+        /// because NLS cannot be disabled while the node is included (CC:009F.02.00.11.019).
+        /// </summary>
+        public void SetRole(bool isSisOrPrimary)
+        {
+            if (isSisOrPrimary)
+            {
+                OnBecameSis();
+                return;
+            }
+            lock (_lock)
+            {
+                IsSisOrPrimary = false;
+            }
         }
 
         /// <summary>
